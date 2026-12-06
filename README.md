@@ -379,6 +379,19 @@ This feature enables you to maintain multiple source languages without recreatin
 - `.algebras.config` - Default config for `en → es, de, ru`
 - `.algebras-zh_Hans.config` - Config for `zh_Hans → kr, ja`
 
+### Choose the platform project
+
+Every request the CLI sends to the Algebras platform is recorded in a project. Without a project set, the platform uses your organization's default project. To record translations, glossaries and history in another project, pass its id with the global `--project` option or set `ALGEBRAS_PROJECT_ID`:
+
+```bash
+algebras --project <project-id> translate
+# or
+export ALGEBRAS_PROJECT_ID=<project-id>
+algebras translate
+```
+
+The CLI sends the id in the `X-Project-Id` header. An id that is unknown, deleted or belongs to another organization fails with `404 project_not_found`; a malformed id fails with `400 invalid_project_id`.
+
 ### Update your translations
 
 ```bash

@@ -8,6 +8,7 @@ import click
 import json
 from colorama import Fore
 from typing import List, Dict, Any, Optional
+from algebras.services.project_header import project_headers
 
 
 class PayloadTooLargeError(Exception):
@@ -35,7 +36,8 @@ class GlossaryService:
         return {
             "accept": "application/json",
             "Content-Type": "application/json",
-            "X-Api-Key": self._get_api_key()
+            "X-Api-Key": self._get_api_key(),
+            **project_headers(),
         }
     
     def create_glossary(self, name: str, languages: List[str]) -> Dict[str, Any]:
