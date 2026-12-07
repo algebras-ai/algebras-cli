@@ -21,6 +21,7 @@ from algebras.utils.po_handler import (
     _parse_po_content,
     _reconstruct_po_content,
     expand_plural_source,
+    plural_forms_for_language,
     plural_key,
     read_po_file,
     write_po_file,
@@ -284,7 +285,8 @@ def _translate_all(target_path, sent, languages=("ru", "de", "fr", "uz-Cyrl")):
             translate_command.execute(language=language, force="__all__")
 
 
-EXPECTED_FORMS = {"ru": 3, "de": 2, "fr": 2, "uz_Cyrl": 2}
+# French has 2 forms in Babel < 2.19 and 3 from 2.19 (CLDR 'many' for millions).
+EXPECTED_FORMS = {"ru": 3, "de": 2, "fr": plural_forms_for_language("fr")[0], "uz_Cyrl": 2}
 
 
 def test_translate_never_writes_a_transliterated_placeholder(tmp_path, monkeypatch):

@@ -20,14 +20,18 @@ init()
 # Main CLI group
 @click.group()
 @click.option('-f', '--config-file', type=click.Path(exists=False), help='Path to custom config file (default: .algebras.config)')
+@click.option('--project', 'project_id', envvar='ALGEBRAS_PROJECT_ID', help='Platform project id to record translations in (default: the organization\'s default project). Also read from ALGEBRAS_PROJECT_ID.')
 @click.pass_context
 @click.version_option(package_name="algebras-cli")
-def cli(ctx, config_file):
+def cli(ctx, config_file, project_id):
     """Algebras CLI - Powerful AI-driven localization tool for your applications."""
     # Ensure ctx.obj exists and is a dict
     ctx.ensure_object(dict)
     # Store the config file path in context
     ctx.obj['config_file'] = config_file
+    # API requests read the project from the environment (project_header.py).
+    if project_id:
+        os.environ['ALGEBRAS_PROJECT_ID'] = project_id
 
 
 @cli.command("init")

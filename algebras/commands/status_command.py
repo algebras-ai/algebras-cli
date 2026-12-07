@@ -18,6 +18,7 @@ from algebras.utils.lang_validator import (
     align_target_data,
 )
 from algebras.utils.html_handler import read_html_file
+from algebras.services.project_header import project_headers
 
 # Multi-language files: one column per language, counted per language column.
 _MULTI_LANGUAGE = ('.csv', '.tsv', '.xlsx', '.xls')
@@ -46,7 +47,8 @@ def validate_languages_with_api(languages: List[str], config_file: str = None) -
         url = f"{base_url}/api/v1/translation/languages"
         headers = {
             "accept": "application/json",
-            "X-Api-Key": api_key
+            "X-Api-Key": api_key,
+            **project_headers(),
         }
         
         response = requests.get(url, headers=headers, timeout=10)

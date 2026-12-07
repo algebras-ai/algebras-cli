@@ -11,6 +11,7 @@ from colorama import Fore
 
 from algebras.config import Config
 from algebras.services.retry_handler import TRANSIENT_STATUS_CODES, RetryHandler
+from algebras.services.project_header import project_headers
 
 # How long to keep polling a batch translation job before giving up. Mirrors
 # the 300s timeout the platform's own synchronous batch endpoint used to
@@ -126,7 +127,11 @@ class AlgebrasAIClient:
 
         base_url = self.config.get_base_url()
         url = f"{base_url}/api/v1/translation/translate"
-        headers = {"accept": "application/json", "X-Api-Key": api_key}
+        headers = {
+            "accept": "application/json",
+            "X-Api-Key": api_key,
+            **project_headers(),
+        }
 
         # Use 'auto' if source_lang is not specified or is 'auto'
         source_lang_value = (
@@ -346,6 +351,7 @@ class AlgebrasAIClient:
             "accept": "application/json",
             "Content-Type": "application/json",
             "X-Api-Key": api_key,
+            **project_headers(),
         }
 
         source_lang_value = (
@@ -431,6 +437,7 @@ class AlgebrasAIClient:
             "accept": "application/json",
             "Content-Type": "application/json",
             "X-Api-Key": api_key,
+            **project_headers(),
         }
 
         source_lang_value = (
