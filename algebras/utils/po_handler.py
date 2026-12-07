@@ -54,6 +54,9 @@ def display_key(key: str) -> str:
     return f"{msgid}{suffix}" + (f" [msgctxt: {msgctxt}]" if msgctxt is not None else "")
 _DEFAULT_PLURAL_FORMS = (2, "(n != 1)")
 _SAMPLE_RANGE = 1001
+# Counts tried for a form that no count 0..1000 selects (CLDR 'many' for millions in French,
+# Spanish, Italian, Portuguese).
+_LARGE_SAMPLES = (1_000_000, 2_000_000, 1_000_000_000)
 
 
 def plural_key(msgid: str, index: int) -> str:
@@ -97,7 +100,10 @@ def plural_forms_for_language(language: Optional[str]) -> Tuple[int, str]:
 
 @lru_cache(maxsize=None)
 def plural_index_samples(nplurals: int, expr: str) -> Tuple[Tuple[int, ...], ...]:
-    """For each msgstr index, the counts 0..1000 that select it."""
+    """
+    For each msgstr index, the counts 0..1000 that select it; a form that none of them selects
+    gets the large counts (_LARGE_SAMPLES) that select it.
+    """
     import gettext
 
     samples: List[List[int]] = [[] for _ in range(max(nplurals, 1))]
@@ -105,12 +111,21 @@ def plural_index_samples(nplurals: int, expr: str) -> Tuple[Tuple[int, ...], ...
         func = gettext.c2py(expr)
     except Exception:
         func = gettext.c2py(_DEFAULT_PLURAL_FORMS[1])
-    for n in range(_SAMPLE_RANGE):
+
+    def index_of(n: int) -> Optional[int]:
         try:
             index = int(func(n))
         except Exception:
-            continue
-        if 0 <= index < len(samples):
+            return None
+        return index if 0 <= index < len(samples) else None
+
+    for n in range(_SAMPLE_RANGE):
+        index = index_of(n)
+        if index is not None:
+            samples[index].append(n)
+    for n in _LARGE_SAMPLES:
+        index = index_of(n)
+        if index is not None and (not samples[index] or samples[index][0] >= _SAMPLE_RANGE):
             samples[index].append(n)
     return tuple(tuple(s) for s in samples)
 

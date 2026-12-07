@@ -72,11 +72,24 @@ msgstr[1] "%(counter)s files"
 
 
 def test_po_anchor_maps_forms_through_plural_forms():
-    for language, expected in (("ru", 2), ("en", 1), ("fr", 1), ("pl", 2), ("ja", 0), ("cs", 2)):
+    # French has 2 forms in Babel < 2.19 and 3 (one, many, other) from 2.19: 'other' is the last.
+    french_other = po_handler.plural_forms_for_language("fr")[0] - 1
+    for language, expected in (("ru", 2), ("en", 1), ("fr", french_other), ("pl", 2), ("ja", 0), ("cs", 2)):
         nplurals, expr = po_handler.plural_forms_for_language(language)
         assert po_handler.plural_anchor_index(nplurals, expr, language) == expected, language
     # A custom Plural-Forms whose forms do not match CLDR: the last form.
     assert po_handler.plural_anchor_index(2, "(n > 5)", "en") == 1
+
+
+def test_po_form_for_millions_only_gets_large_sample_counts():
+    # CLDR 48 French: one (0, 1), many (1,000,000, 2,000,000 ...), other.
+    expr = "(n == 0 || n == 1) ? 0 : n != 0 && n % 1000000 == 0 ? 1 : 2"
+    samples = po_handler.plural_index_samples(3, expr)
+    assert samples[0] == (0, 1)
+    assert samples[1] == (1_000_000, 2_000_000, 1_000_000_000)
+    assert samples[2][:3] == (2, 3, 4) and 1_000_000 not in samples[2]
+    assert po_handler.plural_index_categories(3, expr, "fr") == ("one", "many", "other")
+    assert po_handler.plural_anchor_index(3, expr, "fr") == 2
 
 
 def test_po_ru_second_pass_quotes_translated_other_form(tmp_path, monkeypatch):
