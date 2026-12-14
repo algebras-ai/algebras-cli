@@ -73,6 +73,7 @@ from algebras.utils.lang_validator import (
     get_key_value,
 )
 from algebras.config import Config
+from algebras.services.glossary_check import check_glossary
 from algebras.services.file_scanner import FileScanner
 from algebras.utils.path_utils import determine_target_path, resolve_destination_path
 from algebras.utils.git_utils import is_git_available
@@ -298,6 +299,10 @@ def execute(
         # Skip the source language
         source_lang = config.get_source_language()
         target_languages = [lang for lang in languages if lang != source_lang]
+
+    # Warn when the glossary would be ignored (no approved terms).
+    if config.get_setting("api.provider", "algebras-ai") == "algebras-ai":
+        check_glossary(config, glossary_id or config.get_setting("api.glossary_id", ""), verbose=verbose)
         if verbose:
             click.echo(
                 f"{Fore.BLUE}Selected target languages: {', '.join(target_languages)}\x1b[0m"

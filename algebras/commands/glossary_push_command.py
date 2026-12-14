@@ -4,11 +4,12 @@ Glossary push command implementation
 
 import click
 from colorama import Fore
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional, Set, Tuple
 from pathlib import Path
 
 from algebras.config import Config
-from algebras.services.glossary_service import GlossaryService, PayloadTooLargeError
+from algebras.commands.glossary_approve_command import approve_command_hint, run_approval
+from algebras.services.glossary_service import GlossaryApiError, GlossaryService, PayloadTooLargeError
 from algebras.utils.csv_parser import GlossaryCSVParser, GlossaryXLSXParser
 from algebras.utils.string_normalizer import normalize_for_glossary
 
@@ -70,23 +71,73 @@ def _upload_terms_adaptive(glossary_service: GlossaryService, glossary_id: str, 
         }
 
 
-def execute(csv_file: str, name: str, batch_size: int = 100, debug: bool = False, rows_ids: str = None, max_length: int = None, config_file: str = None) -> None:
+def _definition_pairs(term: Dict[str, Any]) -> Set[Tuple[str, str]]:
+    """(language, term text) of each definition, for matching file rows to terms."""
+    pairs = set()
+    for definition in term.get("definitions") or []:
+        if not isinstance(definition, dict):
+            continue
+        language = str(definition.get("language") or "").strip().lower()
+        text = str(definition.get("term") or "").strip()
+        if language and text:
+            pairs.add((language, text))
+    return pairs
+
+
+class ExistingTerms:
+    """The terms a glossary already has, to find file rows that are already in it.
+
+    A row matches a term when every (language, term text) of the row is one of
+    the term's definitions, so re-pushing the same file adds nothing twice.
     """
-    Execute the glossary push command.
+
+    def __init__(self, terms: List[Dict[str, Any]]):
+        self.status: Dict[str, str] = {}
+        self._by_pair: Dict[Tuple[str, str], Set[str]] = {}
+        for term in terms:
+            term_id = term.get("id")
+            if not term_id:
+                continue
+            self.status[term_id] = str(term.get("status") or "").lower()
+            for pair in _definition_pairs(term):
+                self._by_pair.setdefault(pair, set()).add(term_id)
+
+    def match(self, term: Dict[str, Any]) -> Optional[str]:
+        pairs = _definition_pairs(term)
+        if not pairs:
+            return None
+        found: Optional[Set[str]] = None
+        for pair in pairs:
+            ids = self._by_pair.get(pair, set())
+            found = set(ids) if found is None else found & ids
+            if not found:
+                return None
+        return sorted(found)[0] if found else None
+
+
+def execute(csv_file: str, name: Optional[str] = None, batch_size: int = 100, debug: bool = False, rows_ids: str = None, max_length: int = None, config_file: str = None, glossary_id: Optional[str] = None, approve: bool = True) -> int:
+    """
+    Execute the glossary push command. Returns the exit code (0 ok, 1 errors).
     
     Args:
         csv_file: Path to the CSV or XLSX file containing glossary terms
-        name: Name of the glossary to create
+        name: Name of the glossary to create (or glossary_id to add to an existing one)
+        glossary_id: ID of an existing glossary to add the terms to; rows it already has are skipped
+        approve: Approve the file's terms after upload (default); False keeps them as candidates
         batch_size: Number of terms to upload per batch (default: 100)
         debug: Enable debug mode to log all requests before sending (default: False)
         config_file: Path to custom config file (optional)
     """
+    if bool(name) == bool(glossary_id):
+        click.echo(f"{Fore.RED}Error: pass either --name (create a new glossary) or --glossary-id (add to an existing one).{Fore.RESET}")
+        return 1
+
     try:
         # Load configuration
         config = Config(config_file)
         if not config.exists():
             click.echo(f"{Fore.RED}Error: No configuration found. Run 'algebras init' first.{Fore.RESET}")
-            return
+            return 1
         
         config.load()
         
@@ -106,13 +157,13 @@ def execute(csv_file: str, name: str, batch_size: int = 100, debug: bool = False
             parser = GlossaryCSVParser(csv_file)
         else:
             click.echo(f"{Fore.RED}Error: Unsupported file type '{file_extension}'. Only .csv, .tsv, and .xlsx files are supported.{Fore.RESET}")
-            return
+            return 1
         
         # Get file summary first
         summary = parser.get_summary()
         if "error" in summary:
             click.echo(f"{Fore.RED}Error parsing file: {summary['error']}{Fore.RESET}")
-            return
+            return 1
         
         click.echo(f"Found {summary['total_rows'] - 1} terms in {summary['total_languages']} languages")
         click.echo(f"Languages: {', '.join(summary['language_codes'])}")
@@ -152,7 +203,7 @@ def execute(csv_file: str, name: str, batch_size: int = 100, debug: bool = False
                         click.echo(f"{Fore.BLUE}Filtered out {filtered_out} rows not in --rows-ids selection{Fore.RESET}")
             except Exception as e:
                 click.echo(f"{Fore.RED}Error parsing --rows-ids: {str(e)}{Fore.RESET}")
-                return
+                return 1
 
         # Normalize problematic Unicode in parsed terms (ellipsis, NBSP)
         def _normalize_term_object(term_obj: Dict[str, Any]) -> Dict[str, Any]:
@@ -202,21 +253,64 @@ def execute(csv_file: str, name: str, batch_size: int = 100, debug: bool = False
                 click.echo(f"{Fore.RED}Error: No terms matched --rows-ids selection{Fore.RESET}")
             else:
                 click.echo(f"{Fore.RED}Error: No valid terms found in file{Fore.RESET}")
-            return
+            return 1
         
         click.echo(f"{Fore.GREEN}Successfully parsed {len(terms)} terms{Fore.RESET}")
         
-        # Create glossary
-        click.echo(f"{Fore.BLUE}Creating glossary '{name}' with languages: {', '.join(language_codes)}{Fore.RESET}")
-        
-        try:
-            glossary_data = glossary_service.create_glossary(name, language_codes)
-            glossary_id = glossary_data.get("id")
-            click.echo(f"{Fore.GREEN}✓ Glossary created successfully with ID: {glossary_id}{Fore.RESET}")
-        except Exception as e:
-            click.echo(f"{Fore.RED}Error creating glossary: {str(e)}{Fore.RESET}")
-            return
-        
+        existing_ids: List[str] = []  # file rows the glossary already has, to approve
+        skipped_existing = 0
+        if glossary_id:
+            try:
+                glossary_data = glossary_service.get_glossary(glossary_id)
+            except Exception as e:
+                click.echo(f"{Fore.RED}Error: {str(e)}{Fore.RESET}")
+                return 1
+            name = glossary_data.get("name") or glossary_id
+            current_languages = [
+                item.get("language") if isinstance(item, dict) else item
+                for item in glossary_data.get("languages") or []
+            ]
+            current_languages = [language for language in current_languages if language]
+            missing_languages = [language for language in language_codes if language not in current_languages]
+
+            click.echo(f"{Fore.BLUE}Checking which terms glossary '{name}' already has...{Fore.RESET}")
+            try:
+                existing = ExistingTerms(list(glossary_service.iter_terms(glossary_id)))
+            except GlossaryApiError as e:
+                click.echo(f"{Fore.RED}Error: {str(e)}{Fore.RESET}")
+                return 1
+            new_terms = []
+            for t in terms:
+                term_id = existing.match(t)
+                if term_id is None:
+                    new_terms.append(t)
+                    continue
+                skipped_existing += 1
+                if existing.status.get(term_id) == "candidate":
+                    existing_ids.append(term_id)
+            terms = new_terms
+            if skipped_existing:
+                click.echo(f"{Fore.BLUE}Skipping {skipped_existing} terms the glossary already has{Fore.RESET}")
+
+        if glossary_id and missing_languages and terms:
+            click.echo(f"{Fore.BLUE}Adding languages to glossary '{name}': {', '.join(missing_languages)}{Fore.RESET}")
+            try:
+                glossary_service.update_glossary_languages(glossary_id, current_languages + missing_languages)
+            except GlossaryApiError as e:
+                click.echo(f"{Fore.RED}Error: {str(e)}{Fore.RESET}")
+                return 1
+
+        if not glossary_id:
+            # Create glossary
+            click.echo(f"{Fore.BLUE}Creating glossary '{name}' with languages: {', '.join(language_codes)}{Fore.RESET}")
+            try:
+                glossary_data = glossary_service.create_glossary(name, language_codes)
+                glossary_id = glossary_data.get("id")
+                click.echo(f"{Fore.GREEN}✓ Glossary created successfully with ID: {glossary_id}{Fore.RESET}")
+            except Exception as e:
+                click.echo(f"{Fore.RED}Error creating glossary: {str(e)}{Fore.RESET}")
+                return 1
+
         # Upload terms in batches
         total_batches = (len(terms) + batch_size - 1) // batch_size
         
@@ -225,6 +319,7 @@ def execute(csv_file: str, name: str, batch_size: int = 100, debug: bool = False
         total_successful = 0
         total_failed = 0
         batch_results = []
+        created_ids: List[str] = []
         
         for batch_num in range(total_batches):
             start_idx = batch_num * batch_size
@@ -236,6 +331,9 @@ def execute(csv_file: str, name: str, batch_size: int = 100, debug: bool = False
             try:
                 result = _upload_terms_adaptive(glossary_service, glossary_id, batch_terms, batch_num + 1, total_batches, debug)
                 batch_results.append(result)
+                created_ids.extend(
+                    created["id"] for created in result.get("successful") or [] if isinstance(created, dict) and created.get("id")
+                )
                 
                 # Update counters based on result status
                 if result["status"] == "ok":
@@ -268,6 +366,8 @@ def execute(csv_file: str, name: str, batch_size: int = 100, debug: bool = False
         click.echo(f"Glossary Name: {name}")
         click.echo(f"Languages: {', '.join(language_codes)}")
         click.echo(f"Total terms: {len(terms)}")
+        if skipped_existing:
+            click.echo(f"Already in glossary (skipped): {skipped_existing}")
         click.echo(f"{Fore.GREEN}Successful uploads: {total_successful}{Fore.RESET}")
         if total_failed > 0:
             click.echo(f"{Fore.RED}Failed uploads: {total_failed}{Fore.RESET}")
@@ -279,10 +379,28 @@ def execute(csv_file: str, name: str, batch_size: int = 100, debug: bool = False
             click.echo(f"{Fore.YELLOW}⚠ Glossary push completed with partial success. {total_successful} terms uploaded, {total_failed} failed.{Fore.RESET}")
         else:
             click.echo(f"{Fore.RED}✗ No terms were uploaded successfully{Fore.RESET}")
-    
+
+        to_approve = created_ids + existing_ids
+        approval_failed = 0
+        if approve:
+            click.echo("")
+            approval_failed = run_approval(glossary_service, glossary_id, to_approve)
+            if to_approve:
+                click.echo("Terms are approved, so translation uses them (use --no-approve to keep them as candidates).")
+        elif to_approve:
+            click.echo(
+                f"\n{Fore.YELLOW}⚠ {len(to_approve)} terms are candidates (--no-approve): they are not used in translation until approved.{Fore.RESET}"
+            )
+            click.echo(
+                f"{Fore.YELLOW}  Approve the ones you have reviewed with '{approve_command_hint(glossary_id)}', "
+                f"or on the glossary page in the Algebras platform.{Fore.RESET}"
+            )
+        return 1 if total_failed or approval_failed else 0
+
     except FileNotFoundError as e:
         click.echo(f"{Fore.RED}Error: {str(e)}{Fore.RESET}")
     except ValueError as e:
         click.echo(f"{Fore.RED}Error: {str(e)}{Fore.RESET}")
     except Exception as e:
         click.echo(f"{Fore.RED}Unexpected error: {str(e)}{Fore.RESET}")
+    return 1
