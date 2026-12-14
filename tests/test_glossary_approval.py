@@ -51,6 +51,8 @@ class FakePlatform:
         self.status_calls = []
         self.rate_limit_next = 0  # answer this many status PUTs with 429
         self.fail_status_for = set()
+        self.bulk_supported = True  # False: a platform without PUT .../terms/status
+        self.bulk_calls = []
 
     def _id(self, prefix):
         self.next_id += 1
@@ -105,6 +107,30 @@ class FakePlatform:
                 items[(page - 1) * limit : page * limit],
                 pagination={"page": page, "limit": limit, "total": total, "totalPages": -(-total // limit)},
             )
+        m = re.fullmatch(r"/(\w+)/terms/status", path)
+        if m and method == "PUT":
+            if not self.bulk_supported:
+                # The path reaches the single-term route, which refuses a status field.
+                return self.error(400, "status can't be set here")
+            self.bulk_calls.append(list(json["termIds"]))
+            if self.rate_limit_next:
+                self.rate_limit_next -= 1
+                return self.error(429, "Too many requests")
+            if not 1 <= len(json["termIds"]) <= 500:
+                return self.error(400, "1-500 term ids")
+            by_id = {t["id"]: t for t in self.terms[m.group(1)]}
+            updated = unchanged = 0
+            not_found = []
+            for term_id in dict.fromkeys(json["termIds"]):
+                term = by_id.get(term_id)
+                if term is None or term_id in self.fail_status_for:
+                    not_found.append(term_id)
+                elif term["status"] == json["status"]:
+                    unchanged += 1
+                else:
+                    term["status"] = json["status"]
+                    updated += 1
+            return self.ok({"updated": updated, "unchanged": unchanged, "notFound": not_found})
         m = re.fullmatch(r"/(\w+)/terms/(\w+)/status", path)
         if m and method == "PUT":
             self.status_calls.append(m.group(2))
@@ -264,6 +290,33 @@ def test_repushing_the_same_file_with_approve_approves_the_earlier_candidates(pl
 # --- approve / status --------------------------------------------------------
 
 
+def test_approve_all_uses_bulk_requests(platform, project):
+    gid = platform.add_glossary(
+        "G", ["en", "ru"], terms=[("candidate", defs(f"term{i}", f"термин{i}")) for i in range(1100)]
+    )
+    result = run("glossary", "approve", gid, "--all")
+    assert result.exit_code == 0, result.output
+    assert set(statuses(platform, gid).values()) == {"approved"}
+    assert [len(call) for call in platform.bulk_calls] == [500, 500, 100]
+    assert platform.status_calls == []
+
+
+def test_approve_falls_back_to_one_request_per_term_on_an_older_platform(platform, project):
+    platform.bulk_supported = False
+    gid = platform.add_glossary("G", ["en", "ru"], terms=[("candidate", defs(f"t{i}", f"т{i}")) for i in range(30)])
+    result = run("glossary", "approve", gid, "--all")
+    assert result.exit_code == 0, result.output
+    assert set(statuses(platform, gid).values()) == {"approved"}
+    assert len(platform.status_calls) == 30
+    assert "no bulk status endpoint" in result.output
+
+
+def test_push_approve_uses_one_bulk_request(platform, project):
+    result = run("glossary", "push", "terms.csv", "--name", "Product", "--approve")
+    assert result.exit_code == 0, result.output
+    assert [len(call) for call in platform.bulk_calls] == [3]
+
+
 def test_approve_all_candidates(platform, project):
     gid = platform.add_glossary(
         "G",
@@ -329,6 +382,14 @@ def test_set_term_status_retries_when_rate_limited(platform, project):
     _service().set_term_status(gid, term_id, "approved", sleep=waits.append)
     assert waits == [5, 10, 20]
     assert platform.terms[gid][0]["status"] == "approved"
+
+
+def test_bulk_status_retries_when_rate_limited(platform, project):
+    gid = platform.add_glossary("G", ["en"], terms=[("candidate", defs("a", "а")), ("candidate", defs("b", "б"))])
+    platform.rate_limit_next = 2
+    waits = []
+    approved, failed = _service().approve_terms(gid, [t["id"] for t in platform.terms[gid]], sleep=waits.append)
+    assert (approved, failed, waits) == (2, [], [5, 10])
 
 
 def test_set_term_status_gives_up_after_the_last_wait(platform, project):

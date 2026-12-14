@@ -20,8 +20,16 @@ TERMS_PAGE_LIMIT = 100
 
 # Waits (seconds) after a 429 before retrying a status change. The API allows
 # a limited number of write requests per minute per organization, shared with
-# translation requests, so approvals go one at a time and back off when told.
+# translation requests, so status changes back off when told.
 RATE_LIMIT_WAITS = (5, 10, 20, 30, 60, 60, 60, 60)
+
+# Term ids per bulk status request (PUT .../terms/status accepts up to 500).
+BULK_STATUS_LIMIT = 500
+
+# A platform without the bulk status route answers PUT .../terms/status with
+# one of these (the path reaches the single-term route), so the CLI falls back
+# to one request per term.
+BULK_UNSUPPORTED_STATUSES = (400, 404, 405)
 
 
 class PayloadTooLargeError(Exception):
@@ -331,19 +339,11 @@ class GlossaryService:
         """Term counts per review status: {"approved": n, "candidate": n, "not_a_term": n}."""
         return {status: self.count_terms(glossary_id, status) for status in TERM_STATUSES}
 
-    def set_term_status(
-        self, glossary_id: str, term_id: str, status: str, sleep: Callable[[float], None] = time.sleep
-    ) -> Dict[str, Any]:
-        """Set one term's review status. Waits and retries when rate limited (429)."""
+    def _retry_rate_limited(self, call: Callable[[], Dict[str, Any]], sleep: Callable[[float], None]) -> Dict[str, Any]:
+        """Run ``call``, waiting and retrying while the API answers 429."""
         for wait in RATE_LIMIT_WAITS + (None,):
             try:
-                body = self._request(
-                    "PUT",
-                    f"/{glossary_id}/terms/{term_id}/status",
-                    json_body={"status": status},
-                    what=f"set term {term_id} to {status}",
-                )
-                return body.get("data") or {}
+                return call()
             except GlossaryApiError as e:
                 if e.status_code != 429 or wait is None:
                     raise
@@ -352,6 +352,37 @@ class GlossaryService:
                 sleep(wait)
         raise AssertionError("unreachable")
 
+    def set_term_status(
+        self, glossary_id: str, term_id: str, status: str, sleep: Callable[[float], None] = time.sleep
+    ) -> Dict[str, Any]:
+        """Set one term's review status. Waits and retries when rate limited (429)."""
+        body = self._retry_rate_limited(
+            lambda: self._request(
+                "PUT",
+                f"/{glossary_id}/terms/{term_id}/status",
+                json_body={"status": status},
+                what=f"set term {term_id} to {status}",
+            ),
+            sleep,
+        )
+        return body.get("data") or {}
+
+    def set_terms_status(
+        self, glossary_id: str, term_ids: List[str], status: str, sleep: Callable[[float], None] = time.sleep
+    ) -> Dict[str, Any]:
+        """Set the review status of up to BULK_STATUS_LIMIT terms in one request.
+        Returns {"updated", "unchanged", "notFound"}. Retries when rate limited."""
+        body = self._retry_rate_limited(
+            lambda: self._request(
+                "PUT",
+                f"/{glossary_id}/terms/status",
+                json_body={"status": status, "termIds": term_ids},
+                what=f"set {len(term_ids)} terms to {status}",
+            ),
+            sleep,
+        )
+        return body.get("data") or {}
+
     def approve_terms(
         self,
         glossary_id: str,
@@ -359,20 +390,51 @@ class GlossaryService:
         on_progress: Optional[Callable[[int, int], None]] = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> Tuple[int, List[Tuple[str, str]]]:
-        """Approve each term, one request at a time. Returns (approved count,
-        [(term_id, error)] for the ones that failed). ``on_progress(done, total)``
-        is called after each term."""
+        """Approve the terms, BULK_STATUS_LIMIT per request. Returns (approved
+        count, including terms that already were, [(term_id, error)] for the
+        ones that failed). ``on_progress(done, total)`` is called as terms are
+        done. Falls back to one request per term when the platform has no bulk
+        status route."""
         ids = list(dict.fromkeys(term_ids))
         approved = 0
         failed: List[Tuple[str, str]] = []
-        for done, term_id in enumerate(ids, start=1):
-            try:
-                self.set_term_status(glossary_id, term_id, "approved", sleep=sleep)
-                approved += 1
-            except (GlossaryApiError, ValueError) as e:
-                failed.append((term_id, str(e)))
+        done = 0
+        bulk = True
+
+        def advance(count: int) -> None:
+            nonlocal done
+            done += count
             if on_progress:
                 on_progress(done, len(ids))
+
+        for start in range(0, len(ids), BULK_STATUS_LIMIT):
+            chunk = ids[start : start + BULK_STATUS_LIMIT]
+            if bulk:
+                try:
+                    result = self.set_terms_status(glossary_id, chunk, "approved", sleep=sleep)
+                    not_found = list(result.get("notFound") or [])
+                    approved += len(chunk) - len(not_found)
+                    failed.extend((term_id, "not a term of this glossary") for term_id in not_found)
+                    advance(len(chunk))
+                    continue
+                except GlossaryApiError as e:
+                    if start == 0 and e.status_code in BULK_UNSUPPORTED_STATUSES:
+                        bulk = False
+                        click.echo(
+                            f"{Fore.YELLOW}The platform has no bulk status endpoint; approving one term per "
+                            f"request within the API rate limit (this may take a few minutes).{Fore.RESET}"
+                        )
+                    else:
+                        failed.extend((term_id, str(e)) for term_id in chunk)
+                        advance(len(chunk))
+                        continue
+            for term_id in chunk:
+                try:
+                    self.set_term_status(glossary_id, term_id, "approved", sleep=sleep)
+                    approved += 1
+                except (GlossaryApiError, ValueError) as e:
+                    failed.append((term_id, str(e)))
+                advance(1)
         return approved, failed
 
     def update_glossary_languages(self, glossary_id: str, languages: List[str]) -> Dict[str, Any]:

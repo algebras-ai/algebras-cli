@@ -7,7 +7,6 @@ be approved before it takes effect: by ``push --approve``, by
 ``algebras glossary approve``, or on the glossary page of the platform.
 """
 
-import math
 from typing import Iterable, List, Optional
 
 import click
@@ -15,10 +14,6 @@ from colorama import Fore
 
 from algebras.config import Config
 from algebras.services.glossary_service import GlossaryApiError, GlossaryService
-
-# Write requests an organization may make per minute on the base plan. Only
-# used to tell the user roughly how long a large approval takes.
-BASE_WRITES_PER_MINUTE = 60
 
 # A progress line every this many terms.
 PROGRESS_EVERY = 25
@@ -36,15 +31,12 @@ def run_approval(service: GlossaryService, glossary_id: str, term_ids: Iterable[
         return 0
 
     click.echo(f"{Fore.BLUE}Approving {len(ids)} terms...{Fore.RESET}")
-    if len(ids) > BASE_WRITES_PER_MINUTE:
-        minutes = math.ceil(len(ids) / BASE_WRITES_PER_MINUTE)
-        click.echo(
-            f"{Fore.BLUE}Terms are approved one request at a time within the API rate limit; "
-            f"this may take up to ~{minutes} min. Translation requests made meanwhile share the same limit.{Fore.RESET}"
-        )
+    last_reported = 0
 
     def progress(done: int, total: int) -> None:
-        if done == total or done % PROGRESS_EVERY == 0:
+        nonlocal last_reported
+        if done == total or done - last_reported >= PROGRESS_EVERY:
+            last_reported = done
             click.echo(f"  approved {done}/{total}")
 
     approved, failed = service.approve_terms(glossary_id, ids, on_progress=progress)

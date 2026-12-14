@@ -552,7 +552,7 @@ algebras glossary push glossary.csv --name "My Glossary" --max-length 100
 algebras glossary push glossary.csv --name "My Glossary" --debug
 ```
 
-Without `--approve`/`--no-approve`, `push` asks in a terminal and keeps the terms as candidates when there is no terminal (CI). Approving goes one term per request within the API rate limit (60 write requests per minute on the base plan, shared with translation requests), so a large glossary takes a few minutes. `algebras translate` warns when its glossary has no approved terms.
+Without `--approve`/`--no-approve`, `push` asks in a terminal and keeps the terms as candidates when there is no terminal (CI). Terms are approved up to 500 per request. `algebras translate` warns when its glossary has no approved terms.
 
 **Note:** Source file mappings are now configured directly in the `.algebras.config` file. Use `algebras init --force` to regenerate your configuration with the new format.
 
