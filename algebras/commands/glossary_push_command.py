@@ -2,7 +2,6 @@
 Glossary push command implementation
 """
 
-import sys
 import click
 from colorama import Fore
 from typing import List, Dict, Any, Optional, Set, Tuple
@@ -116,27 +115,7 @@ class ExistingTerms:
         return sorted(found)[0] if found else None
 
 
-def _interactive() -> bool:
-    return sys.stdin.isatty()
-
-
-def _decide_approve(approve: Optional[bool], count: int) -> bool:
-    """--approve / --no-approve, or ask when interactive. Without a terminal
-    and without a flag the terms stay candidates."""
-    if approve is not None:
-        return approve
-    if not _interactive():
-        return False
-    click.echo(
-        f"{Fore.YELLOW}Only approved glossary terms are used in translation; uploaded terms start as candidates.{Fore.RESET}"
-    )
-    return click.confirm(
-        f"Approve the {count} terms from this file after upload (they have been reviewed, e.g. your own glossary)?",
-        default=True,
-    )
-
-
-def execute(csv_file: str, name: Optional[str] = None, batch_size: int = 100, debug: bool = False, rows_ids: str = None, max_length: int = None, config_file: str = None, glossary_id: Optional[str] = None, approve: Optional[bool] = None) -> int:
+def execute(csv_file: str, name: Optional[str] = None, batch_size: int = 100, debug: bool = False, rows_ids: str = None, max_length: int = None, config_file: str = None, glossary_id: Optional[str] = None, approve: bool = True) -> int:
     """
     Execute the glossary push command. Returns the exit code (0 ok, 1 errors).
     
@@ -144,7 +123,7 @@ def execute(csv_file: str, name: Optional[str] = None, batch_size: int = 100, de
         csv_file: Path to the CSV or XLSX file containing glossary terms
         name: Name of the glossary to create (or glossary_id to add to an existing one)
         glossary_id: ID of an existing glossary to add the terms to; rows it already has are skipped
-        approve: Approve the file's terms after upload (None: ask when interactive, else no)
+        approve: Approve the file's terms after upload (default); False keeps them as candidates
         batch_size: Number of terms to upload per batch (default: 100)
         debug: Enable debug mode to log all requests before sending (default: False)
         config_file: Path to custom config file (optional)
@@ -313,8 +292,6 @@ def execute(csv_file: str, name: Optional[str] = None, batch_size: int = 100, de
             if skipped_existing:
                 click.echo(f"{Fore.BLUE}Skipping {skipped_existing} terms the glossary already has{Fore.RESET}")
 
-        approve = _decide_approve(approve, len(terms) + len(existing_ids))
-
         if glossary_id and missing_languages and terms:
             click.echo(f"{Fore.BLUE}Adding languages to glossary '{name}': {', '.join(missing_languages)}{Fore.RESET}")
             try:
@@ -408,9 +385,11 @@ def execute(csv_file: str, name: Optional[str] = None, batch_size: int = 100, de
         if approve:
             click.echo("")
             approval_failed = run_approval(glossary_service, glossary_id, to_approve)
+            if to_approve:
+                click.echo("Terms are approved, so translation uses them (use --no-approve to keep them as candidates).")
         elif to_approve:
             click.echo(
-                f"\n{Fore.YELLOW}⚠ {len(to_approve)} terms are candidates: they are not used in translation until approved.{Fore.RESET}"
+                f"\n{Fore.YELLOW}⚠ {len(to_approve)} terms are candidates (--no-approve): they are not used in translation until approved.{Fore.RESET}"
             )
             click.echo(
                 f"{Fore.YELLOW}  Approve the ones you have reviewed with '{approve_command_hint(glossary_id)}', "

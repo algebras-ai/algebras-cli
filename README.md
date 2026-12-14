@@ -525,17 +525,17 @@ algebras configure --normalize-strings true
 
 ### Manage glossaries
 
-Only **approved** glossary terms are used in translation. Terms uploaded with `glossary push` start as **candidates**; approve the ones you have reviewed (for example, your own curated glossary) with `--approve` or `algebras glossary approve`.
+Only **approved** glossary terms are used in translation. `glossary push` approves the file's terms, so a glossary you import is used right away. Pass `--no-approve` to keep the terms as **candidates** and review them first (in the platform or with `algebras glossary approve`).
 
 ```bash
-# Create a glossary from your CSV/TSV/XLSX file and approve its terms
-algebras glossary push glossary.csv --name "My Glossary" --approve
+# Create a glossary from your CSV/TSV/XLSX file (its terms are approved)
+algebras glossary push glossary.csv --name "My Glossary"
 
-# Add the file's terms to an existing glossary and approve them
+# Add the file's terms to an existing glossary
 # (terms the glossary already has are skipped; their candidates are approved)
-algebras glossary push glossary.csv --glossary-id your-glossary-id --approve
+algebras glossary push glossary.csv --glossary-id your-glossary-id
 
-# Upload as candidates, to review later in the platform
+# Upload as candidates, to review before translation uses them
 algebras glossary push glossary.csv --glossary-id your-glossary-id --no-approve
 
 # See how many terms are approved and how many are candidates
@@ -552,7 +552,7 @@ algebras glossary push glossary.csv --name "My Glossary" --max-length 100
 algebras glossary push glossary.csv --name "My Glossary" --debug
 ```
 
-Without `--approve`/`--no-approve`, `push` asks in a terminal and keeps the terms as candidates when there is no terminal (CI). Terms are approved up to 500 per request. `algebras translate` warns when its glossary has no approved terms.
+Terms are approved up to 500 per request. `algebras translate` warns when its glossary has no approved terms.
 
 **Note:** Source file mappings are now configured directly in the `.algebras.config` file. Use `algebras init --force` to regenerate your configuration with the new format.
 
@@ -586,7 +586,7 @@ algebras configure --prompt "Translate to {target_language} maintaining a profes
 Algebras CLI supports glossary management for consistent terminology:
 
 1. **Upload glossaries** from CSV, TSV or XLSX files, into a new glossary or an existing one
-2. **Approve terms**: only approved terms are used in translation (`push --approve`, `glossary approve`)
+2. **Approve terms**: only approved terms are used in translation (`push` approves the file's terms; `glossary approve` approves candidates)
 3. **Use glossaries** in translations with `--glossary-id`
 4. **Configure default glossary** in settings
 

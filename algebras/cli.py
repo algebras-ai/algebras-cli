@@ -214,8 +214,8 @@ def glossary():
 @click.argument("file", type=click.Path(exists=True))
 @click.option("--name", help="Name of a new glossary to create from the file")
 @click.option("--glossary-id", help="ID of an existing glossary to add the file's terms to (terms it already has are skipped)")
-@click.option("--approve/--no-approve", default=None,
-              help="Approve the file's terms after upload, so translation uses them (default: ask; without a terminal, keep them as candidates)")
+@click.option("--approve/--no-approve", default=True, show_default=True,
+              help="Approve the file's terms after upload, so translation uses them; --no-approve keeps them as candidates to review first")
 @click.option("--batch-size", default=100, type=int, help="Number of terms to upload per batch (default: 100)")
 @click.option("--debug", is_flag=True, help="Enable debug mode to log all requests before sending")
 @click.option("--rows-ids", help="Comma-separated list of row IDs (Record ID column) to include")
@@ -225,8 +225,8 @@ def glossary_push(ctx, file, name, glossary_id, approve, batch_size, debug, rows
     """Upload glossary terms from a CSV, TSV or XLSX file.
 
     Creates a new glossary (--name) or adds to an existing one (--glossary-id).
-    Uploaded terms start as candidates; only approved terms are used in
-    translation, so pass --approve for a glossary you have already reviewed.
+    The file's terms are approved, so translation uses them; pass --no-approve
+    to keep them as candidates and review them first.
     """
     config_file = ctx.obj.get('config_file') if ctx.obj else None
     exit_code = glossary_push_command.execute(file, name, batch_size=batch_size, debug=debug, rows_ids=rows_ids, max_length=max_length, config_file=config_file, glossary_id=glossary_id, approve=approve)

@@ -210,23 +210,20 @@ def test_push_new_glossary_no_approve_keeps_candidates_and_says_how_to_approve(p
     assert platform.status_calls == []
 
 
-def test_push_without_flag_and_without_terminal_keeps_candidates(platform, project):
-    # CliRunner's stdin is not a terminal: no prompt, nothing approved.
+def test_push_approves_by_default(platform, project):
     result = run("glossary", "push", "terms.csv", "--name", "Product")
     assert result.exit_code == 0, result.output
     (gid,) = platform.glossaries
-    assert set(statuses(platform, gid).values()) == {"candidate"}
-    assert "not used in translation until approved" in result.output
-
-
-def test_push_asks_in_a_terminal(platform, project, monkeypatch):
-    import algebras.commands.glossary_push_command as push_command
-
-    monkeypatch.setattr(push_command, "_interactive", lambda: True)
-    result = run("glossary", "push", "terms.csv", "--name", "Product", input="y\n")
-    assert result.exit_code == 0, result.output
-    (gid,) = platform.glossaries
     assert set(statuses(platform, gid).values()) == {"approved"}
+    assert "use --no-approve to keep them as candidates" in result.output
+
+
+def test_push_into_existing_glossary_approves_by_default(platform, project):
+    gid = platform.add_glossary("Existing", ["en", "ru"], terms=[("candidate", defs("contractor", "исполнитель"))])
+    result = run("glossary", "push", "terms.csv", "--glossary-id", gid)
+    assert result.exit_code == 0, result.output
+    assert set(statuses(platform, gid).values()) == {"approved"}
+    assert len(platform.terms[gid]) == 3
 
 
 def test_push_needs_exactly_one_of_name_and_glossary_id(platform, project):
