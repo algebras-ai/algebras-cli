@@ -318,7 +318,11 @@ class GlossaryService:
         if status:
             params["status"] = status
         body = self._request("GET", f"/{glossary_id}/terms", params=params, what="list glossary terms")
-        return body.get("data") or [], body.get("pagination") or {}
+        # The API answers {"data": {"data": [...terms], "pagination": {...}}}.
+        data = body.get("data")
+        if isinstance(data, dict):
+            return data.get("data") or [], data.get("pagination") or body.get("pagination") or {}
+        return data or [], body.get("pagination") or {}
 
     def iter_terms(self, glossary_id: str, status: Optional[str] = None) -> Iterator[Dict[str, Any]]:
         """Every term of the glossary (with ``status``: only those), page by page."""

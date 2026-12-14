@@ -103,9 +103,12 @@ class FakePlatform:
             items = [t for t in self.terms[m.group(1)] if not params.get("status") or t["status"] == params["status"]]
             page, limit = int(params.get("page", 1)), int(params.get("limit", 50))
             total = len(items)
+            # The real API nests the page: {"data": {"data": [...], "pagination": {...}}}.
             return self.ok(
-                items[(page - 1) * limit : page * limit],
-                pagination={"page": page, "limit": limit, "total": total, "totalPages": -(-total // limit)},
+                {
+                    "data": items[(page - 1) * limit : page * limit],
+                    "pagination": {"page": page, "limit": limit, "total": total, "totalPages": -(-total // limit)},
+                }
             )
         m = re.fullmatch(r"/(\w+)/terms/status", path)
         if m and method == "PUT":
