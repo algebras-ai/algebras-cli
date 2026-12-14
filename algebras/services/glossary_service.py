@@ -3,17 +3,38 @@ Glossary service for managing glossaries via Algebras AI API
 """
 
 import os
+import time
 import requests
 import click
 import json
 from colorama import Fore
-from typing import List, Dict, Any, Optional
+from typing import Callable, Dict, Iterable, Iterator, List, Any, Optional, Tuple
 from algebras.services.project_header import project_headers
+
+# Term review statuses, as the platform API spells them. Only approved terms
+# are used in translation; terms created through the API start as candidates.
+TERM_STATUSES = ("approved", "candidate", "not_a_term")
+
+# The API pages term lists at most 100 items per request.
+TERMS_PAGE_LIMIT = 100
+
+# Waits (seconds) after a 429 before retrying a status change. The API allows
+# a limited number of write requests per minute per organization, shared with
+# translation requests, so approvals go one at a time and back off when told.
+RATE_LIMIT_WAITS = (5, 10, 20, 30, 60, 60, 60, 60)
 
 
 class PayloadTooLargeError(Exception):
     """Raised when request payload exceeds size limit."""
     pass
+
+
+class GlossaryApiError(Exception):
+    """A glossary API request failed; ``status_code`` is the HTTP status, if any."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class GlossaryService:
@@ -250,3 +271,114 @@ class GlossaryService:
             else:
                 error_msg = str(e)
             raise requests.RequestException(f"Failed to get glossary: {error_msg}")
+
+    # --- terms and their review status --------------------------------------
+
+    def _request(self, method: str, path: str, *, params=None, json_body=None, what: str) -> Dict[str, Any]:
+        """One API call to ``/api/v1/translation/glossaries{path}``. Returns the
+        parsed JSON body; raises GlossaryApiError with the API's message."""
+        url = f"{self.config.get_base_url()}/api/v1/translation/glossaries{path}"
+        if self.debug:
+            click.echo(f"{Fore.CYAN}[DEBUG] {method} {url} {params or ''}{Fore.RESET}")
+        try:
+            response = requests.request(
+                method, url, headers=self._get_headers(), params=params, json=json_body, timeout=60
+            )
+        except requests.exceptions.RequestException as e:
+            raise GlossaryApiError(f"Failed to {what}: {e}") from e
+        if self.debug:
+            click.echo(f"{Fore.CYAN}[DEBUG] Response {response.status_code}: {response.text[:2000]}{Fore.RESET}")
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if not response.ok or body.get("status") != "ok":
+            error = body.get("error") if isinstance(body, dict) else None
+            message = error.get("message") if isinstance(error, dict) else None
+            raise GlossaryApiError(
+                f"Failed to {what}: {message or response.reason or response.status_code}",
+                status_code=response.status_code,
+            )
+        return body
+
+    def list_terms(
+        self, glossary_id: str, status: Optional[str] = None, page: int = 1, limit: int = TERMS_PAGE_LIMIT
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        """One page of a glossary's terms, optionally only those with ``status``.
+        Returns (terms, pagination) where pagination has page, limit, total, totalPages."""
+        params = {"page": page, "limit": limit}
+        if status:
+            params["status"] = status
+        body = self._request("GET", f"/{glossary_id}/terms", params=params, what="list glossary terms")
+        return body.get("data") or [], body.get("pagination") or {}
+
+    def iter_terms(self, glossary_id: str, status: Optional[str] = None) -> Iterator[Dict[str, Any]]:
+        """Every term of the glossary (with ``status``: only those), page by page."""
+        page = 1
+        while True:
+            terms, pagination = self.list_terms(glossary_id, status=status, page=page)
+            yield from terms
+            if not terms or page >= int(pagination.get("totalPages") or 0):
+                return
+            page += 1
+
+    def count_terms(self, glossary_id: str, status: Optional[str] = None) -> int:
+        """How many terms the glossary has (with ``status``: only those)."""
+        _, pagination = self.list_terms(glossary_id, status=status, page=1, limit=1)
+        return int(pagination.get("total") or 0)
+
+    def status_counts(self, glossary_id: str) -> Dict[str, int]:
+        """Term counts per review status: {"approved": n, "candidate": n, "not_a_term": n}."""
+        return {status: self.count_terms(glossary_id, status) for status in TERM_STATUSES}
+
+    def set_term_status(
+        self, glossary_id: str, term_id: str, status: str, sleep: Callable[[float], None] = time.sleep
+    ) -> Dict[str, Any]:
+        """Set one term's review status. Waits and retries when rate limited (429)."""
+        for wait in RATE_LIMIT_WAITS + (None,):
+            try:
+                body = self._request(
+                    "PUT",
+                    f"/{glossary_id}/terms/{term_id}/status",
+                    json_body={"status": status},
+                    what=f"set term {term_id} to {status}",
+                )
+                return body.get("data") or {}
+            except GlossaryApiError as e:
+                if e.status_code != 429 or wait is None:
+                    raise
+                if self.debug:
+                    click.echo(f"{Fore.CYAN}[DEBUG] Rate limited; retrying in {wait}s{Fore.RESET}")
+                sleep(wait)
+        raise AssertionError("unreachable")
+
+    def approve_terms(
+        self,
+        glossary_id: str,
+        term_ids: Iterable[str],
+        on_progress: Optional[Callable[[int, int], None]] = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> Tuple[int, List[Tuple[str, str]]]:
+        """Approve each term, one request at a time. Returns (approved count,
+        [(term_id, error)] for the ones that failed). ``on_progress(done, total)``
+        is called after each term."""
+        ids = list(dict.fromkeys(term_ids))
+        approved = 0
+        failed: List[Tuple[str, str]] = []
+        for done, term_id in enumerate(ids, start=1):
+            try:
+                self.set_term_status(glossary_id, term_id, "approved", sleep=sleep)
+                approved += 1
+            except (GlossaryApiError, ValueError) as e:
+                failed.append((term_id, str(e)))
+            if on_progress:
+                on_progress(done, len(ids))
+        return approved, failed
+
+    def update_glossary_languages(self, glossary_id: str, languages: List[str]) -> Dict[str, Any]:
+        """Set the glossary's language list (languages left out are removed, so
+        pass the full list)."""
+        body = self._request(
+            "PUT", f"/{glossary_id}", json_body={"languages": languages}, what="update glossary languages"
+        )
+        return body.get("data") or {}

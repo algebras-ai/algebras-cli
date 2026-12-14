@@ -11,7 +11,7 @@ from algebras.config import Config
 from algebras.commands import init_command, add_command
 from algebras.commands import translate_command, update_command
 from algebras.commands import review_command, status_command
-from algebras.commands import configure_command, glossary_push_command
+from algebras.commands import configure_command, glossary_push_command, glossary_approve_command
 from algebras.commands import healthcheck_command, placeholders_command
 
 # Initialize colorama
@@ -212,16 +212,50 @@ def glossary():
 
 @glossary.command("push")
 @click.argument("file", type=click.Path(exists=True))
-@click.option("--name", required=True, help="Name of the glossary to create")
+@click.option("--name", help="Name of a new glossary to create from the file")
+@click.option("--glossary-id", help="ID of an existing glossary to add the file's terms to (terms it already has are skipped)")
+@click.option("--approve/--no-approve", default=None,
+              help="Approve the file's terms after upload, so translation uses them (default: ask; without a terminal, keep them as candidates)")
 @click.option("--batch-size", default=100, type=int, help="Number of terms to upload per batch (default: 100)")
 @click.option("--debug", is_flag=True, help="Enable debug mode to log all requests before sending")
 @click.option("--rows-ids", help="Comma-separated list of row IDs (Record ID column) to include")
 @click.option("--max-length", type=int, help="Maximum allowed length for a term; longer terms are skipped")
 @click.pass_context
-def glossary_push(ctx, file, name, batch_size, debug, rows_ids, max_length):
-    """Upload glossary terms from CSV or XLSX file."""
+def glossary_push(ctx, file, name, glossary_id, approve, batch_size, debug, rows_ids, max_length):
+    """Upload glossary terms from a CSV, TSV or XLSX file.
+
+    Creates a new glossary (--name) or adds to an existing one (--glossary-id).
+    Uploaded terms start as candidates; only approved terms are used in
+    translation, so pass --approve for a glossary you have already reviewed.
+    """
     config_file = ctx.obj.get('config_file') if ctx.obj else None
-    glossary_push_command.execute(file, name, batch_size=batch_size, debug=debug, rows_ids=rows_ids, max_length=max_length, config_file=config_file)
+    exit_code = glossary_push_command.execute(file, name, batch_size=batch_size, debug=debug, rows_ids=rows_ids, max_length=max_length, config_file=config_file, glossary_id=glossary_id, approve=approve)
+    ctx.exit(exit_code or 0)
+
+
+@glossary.command("approve")
+@click.argument("glossary_id")
+@click.option("--all", "approve_all", is_flag=True, help="Approve every candidate term of the glossary")
+@click.option("--term-id", "term_ids", multiple=True, help="Approve this term (repeatable)")
+@click.option("--debug", is_flag=True, help="Log API requests")
+@click.pass_context
+def glossary_approve(ctx, glossary_id, approve_all, term_ids, debug):
+    """Approve glossary terms so translation uses them.
+
+    Approve only terms you have reviewed, e.g. a glossary imported from your own file.
+    """
+    config_file = ctx.obj.get('config_file') if ctx.obj else None
+    ctx.exit(glossary_approve_command.execute_approve(glossary_id, approve_all=approve_all, term_ids=term_ids, debug=debug, config_file=config_file))
+
+
+@glossary.command("status")
+@click.argument("glossary_id")
+@click.option("--debug", is_flag=True, help="Log API requests")
+@click.pass_context
+def glossary_status(ctx, glossary_id, debug):
+    """Show a glossary's languages and how many terms are approved, candidates or not terms."""
+    config_file = ctx.obj.get('config_file') if ctx.obj else None
+    ctx.exit(glossary_approve_command.execute_status(glossary_id, debug=debug, config_file=config_file))
 
 
 def main():

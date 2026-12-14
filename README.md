@@ -525,25 +525,34 @@ algebras configure --normalize-strings true
 
 ### Manage glossaries
 
+Only **approved** glossary terms are used in translation. Terms uploaded with `glossary push` start as **candidates**; approve the ones you have reviewed (for example, your own curated glossary) with `--approve` or `algebras glossary approve`.
+
 ```bash
-# Upload glossary from CSV file
-algebras glossary push glossary.csv --name "My Glossary"
+# Create a glossary from your CSV/TSV/XLSX file and approve its terms
+algebras glossary push glossary.csv --name "My Glossary" --approve
 
-# Upload glossary from XLSX file
-algebras glossary push glossary.xlsx --name "My Glossary"
+# Add the file's terms to an existing glossary and approve them
+# (terms the glossary already has are skipped; their candidates are approved)
+algebras glossary push glossary.csv --glossary-id your-glossary-id --approve
 
-# Upload with custom batch size
-algebras glossary push glossary.csv --name "My Glossary" --batch-size 50
+# Upload as candidates, to review later in the platform
+algebras glossary push glossary.csv --glossary-id your-glossary-id --no-approve
 
-# Upload specific rows by ID
+# See how many terms are approved and how many are candidates
+algebras glossary status your-glossary-id
+
+# Approve every candidate term, or specific ones
+algebras glossary approve your-glossary-id --all
+algebras glossary approve your-glossary-id --term-id term-id-1 --term-id term-id-2
+
+# Upload options
+algebras glossary push glossary.xlsx --name "My Glossary" --batch-size 50
 algebras glossary push glossary.csv --name "My Glossary" --rows-ids "1,2,3,4,5"
-
-# Set maximum term length
 algebras glossary push glossary.csv --name "My Glossary" --max-length 100
-
-# Debug mode (log requests before sending)
 algebras glossary push glossary.csv --name "My Glossary" --debug
 ```
+
+Without `--approve`/`--no-approve`, `push` asks in a terminal and keeps the terms as candidates when there is no terminal (CI). Approving goes one term per request within the API rate limit (60 write requests per minute on the base plan, shared with translation requests), so a large glossary takes a few minutes. `algebras translate` warns when its glossary has no approved terms.
 
 **Note:** Source file mappings are now configured directly in the `.algebras.config` file. Use `algebras init --force` to regenerate your configuration with the new format.
 
@@ -576,9 +585,10 @@ algebras configure --prompt "Translate to {target_language} maintaining a profes
 
 Algebras CLI supports glossary management for consistent terminology:
 
-1. **Upload glossaries** from CSV or XLSX files
-2. **Use glossaries** in translations with `--glossary-id`
-3. **Configure default glossary** in settings
+1. **Upload glossaries** from CSV, TSV or XLSX files, into a new glossary or an existing one
+2. **Approve terms**: only approved terms are used in translation (`push --approve`, `glossary approve`)
+3. **Use glossaries** in translations with `--glossary-id`
+4. **Configure default glossary** in settings
 
 ### Git Integration
 
