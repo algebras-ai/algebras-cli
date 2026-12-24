@@ -75,7 +75,14 @@ from algebras.utils.lang_validator import (
 from algebras.config import Config
 from algebras.services.glossary_check import check_glossary
 from algebras.services.file_scanner import FileScanner
-from algebras.utils.path_utils import determine_target_path, resolve_destination_path
+from algebras.utils.path_utils import (
+    LOCALE_PLACEHOLDER,
+    check_target_is_not_source,
+    determine_target_path,
+    overwrites_source,
+    resolve_destination_path,
+)
+from algebras.utils.source_guidance import report_no_source_files
 from algebras.utils.git_utils import is_git_available
 from algebras.utils.file_writer import IncrementalFileWriter
 from algebras.utils.json_i18n import expand_i18next_source_file
@@ -545,9 +552,8 @@ def _process_all_files(
         # Get source files
         source_files = files_by_language.get(source_language, [])
         if not source_files:
-            click.echo(
-                f"{Fore.YELLOW}No source files found for language '{source_language}'.\x1b[0m"
-            )
+            report_no_source_files(config, source_language)
+            stats.fatal = True  # nothing could be translated: exit code 1
             return
 
         click.echo(
@@ -681,6 +687,7 @@ def _process_all_files(
                                 has_lang_directory = any(
                                     part == source_language
                                     or part.lower() == source_language.lower()
+                                    or part.lower() == f"{source_language.lower()}.lproj"
                                     for part in source_dir_parts
                                 )
 
@@ -741,6 +748,16 @@ def _process_all_files(
 
                     target_file = xlsx_output_path(target_file)
                     target_basename = os.path.basename(target_file)
+
+                if overwrites_source(source_file, target_file):
+                    if source_file_config is not None and LOCALE_PLACEHOLDER in destination_pattern:
+                        # The mapping is fine: this "source" is itself the target language's file
+                        # (older versions of 'init' listed every language's files as sources).
+                        click.echo(
+                            f"  {Fore.YELLOW}Skipping {source_file}: it is the '{target_lang}' file itself\x1b[0m"
+                        )
+                        continue
+                    check_target_is_not_source(source_file, target_file)
 
                 os.makedirs(target_dirname, exist_ok=True)
 
@@ -1402,6 +1419,8 @@ def _process_outdated_files(
             stats = RunStats(verbose)
         # An error fails this file only; the other files are still translated.
         with stats.file(f"{target_file} ({target_lang})", translator):
+            check_target_is_not_source(source_file, target_file)
+
             # Get handler for file format
             handler = get_handler(source_file, config)
 
@@ -1659,6 +1678,8 @@ def _process_missing_keys_files(
             stats = RunStats(verbose)
         # An error fails this file only; the other files are still translated.
         with stats.file(f"{target_file} ({target_lang})", translator):
+            check_target_is_not_source(source_file, target_file)
+
             # Get handler for file format
             handler = get_handler(source_file, config)
 
@@ -1808,6 +1829,8 @@ def _process_outdated_keys_files(
             stats = RunStats(verbose)
         # An error fails this file only; the other files are still translated.
         with stats.file(f"{target_file} ({target_lang})", translator):
+            check_target_is_not_source(source_file, target_file)
+
             # Get handler for file format
             handler = get_handler(source_file, config)
 

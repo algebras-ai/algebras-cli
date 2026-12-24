@@ -16,13 +16,31 @@ from algebras.commands import translate_command
 from algebras.services.batch_processor import BatchProcessor
 from algebras.utils.run_stats import RunStats, EXIT_ERROR, EXIT_OK
 from algebras.utils.lang_validator import validate_language_files, find_outdated_keys
-from algebras.utils.path_utils import android_qualifier
+from algebras.utils.path_utils import LOCALE_PLACEHOLDER, android_qualifier, check_target_is_not_source
+from algebras.utils.source_guidance import report_no_source_files
 from algebras.utils.git_utils import (
     is_git_available,
     is_git_repository,
     compare_key_modifications,
     get_key_commit_info
 )
+
+
+def _self_mapped_sources(config) -> Dict[str, Exception]:
+    """Source files whose destination_path has no language placeholder and is the source itself."""
+    found = {}
+    source_files = config.get_source_files()
+    if not isinstance(source_files, dict):
+        return found
+    for source_file, source_config in source_files.items():
+        pattern = (source_config or {}).get("destination_path", "")
+        if not pattern or LOCALE_PLACEHOLDER in pattern or not os.path.isfile(source_file):
+            continue
+        try:
+            check_target_is_not_source(source_file, pattern)
+        except ValueError as e:
+            found[os.path.normpath(source_file)] = e
+    return found
 
 
 def _matching_android_source(lang_file: str, source_files: List[str], source_language: str) -> Optional[str]:
@@ -454,8 +472,17 @@ def execute(language: Optional[str] = None, only_missing: bool = True, skip_git_
             print(f"source_files: {source_files}")
             
         if not source_files:
-            click.echo(f"{Fore.YELLOW}No source files found for language '{source_language}'.\x1b[0m")
-            return EXIT_OK
+            report_no_source_files(config, source_language)
+            return EXIT_ERROR
+
+        # A mapping without the language placeholder makes the source file its own translation:
+        # report it as failed instead of comparing the file with itself and calling it up to date.
+        self_mapped = _self_mapped_sources(config)
+        for source_file, error in self_mapped.items():
+            stats.fail(source_file, error)
+        if self_mapped:
+            for lang in languages:
+                files_by_language[lang] = [f for f in files_by_language.get(lang, []) if f not in self_mapped]
         
         # Use the shared function to identify translation issues
         outdated_by_language, missing_keys_by_language, outdated_keys_by_language = identify_translation_issues(
@@ -476,6 +503,8 @@ def execute(language: Optional[str] = None, only_missing: bool = True, skip_git_
         total_outdated_keys = sum(len(files) for files in outdated_keys_by_language.values())
         
         if total_outdated == 0 and total_missing_keys == 0 and total_outdated_keys == 0:
+            if self_mapped:
+                return stats.print_summary()
             click.echo(f"{Fore.GREEN}All translations are up to date and complete.\x1b[0m")
             return EXIT_OK
         
@@ -685,7 +714,7 @@ def execute_ci(language: Optional[str] = None, verbose: bool = False, only_missi
                 click.echo(f"  - {src_file}")
         
         if not source_files:
-            click.echo(f"{Fore.RED}No source files found for language '{source_language}'.\x1b[0m")
+            report_no_source_files(config, source_language, fg="red")
             return -1
         
         # Use the shared function to identify translation issues

@@ -100,6 +100,8 @@ class TestTranslateCommand:
         mock_config.exists.return_value = True
         mock_config.get_languages.return_value = ["en", "fr"]
         mock_config.get_source_language.return_value = "en"
+        mock_config.get_source_files.return_value = {}
+        mock_config.config_path = "/path/to/.algebras.config"
 
         # Mock FileScanner
         mock_scanner = MagicMock(spec=FileScanner)
@@ -117,7 +119,7 @@ class TestTranslateCommand:
         ) as mock_translator_class:
 
             # Call execute
-            translate_command.execute()
+            assert translate_command.execute() == 1
 
             # Verify dependencies were used correctly
             assert mock_config.exists.called
@@ -126,7 +128,7 @@ class TestTranslateCommand:
             assert mock_scanner.group_files_by_language.called
 
             # Verify output message
-            mock_echo.assert_called_with(
+            mock_echo.assert_any_call(
                 f"{click.style('No source files found for language \'en\'.', fg='yellow')}"
             )
 

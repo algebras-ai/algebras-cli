@@ -65,6 +65,8 @@ class TestStatusCommand:
         mock_config.get_languages.return_value = ["en", "fr"]
         mock_config.get_source_language.return_value = "en"
         mock_config.check_deprecated_format.return_value = False
+        mock_config.get_source_files.return_value = {}
+        mock_config.config_path = "/path/to/.algebras.config"
         
         # Mock FileScanner
         mock_scanner = MagicMock(spec=FileScanner)
@@ -86,7 +88,7 @@ class TestStatusCommand:
             assert mock_scanner.group_files_by_language.called
             
             # Verify output message
-            mock_echo.assert_called_with(f"{click.style('No source files found for language \'en\'.', fg='yellow')}")
+            mock_echo.assert_any_call(f"{click.style('No source files found for language \'en\'.', fg='yellow')}")
 
     def test_execute_status_all_languages(self):
         """Test execute status for all languages"""

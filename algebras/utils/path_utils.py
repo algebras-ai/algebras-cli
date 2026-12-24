@@ -161,6 +161,38 @@ def _warn_legacy_dir(legacy_dir: str, expected_dir: str) -> None:
     )
 
 
+def overwrites_source(source_file: str, target_file: str) -> bool:
+    """
+    True if writing target_file would replace the source texts in source_file.
+
+    Formats that keep source and translation side by side in one file (a column per language in
+    CSV / TSV / XLSX, source and target units in XLIFF, msgid and msgstr in PO) may be their own
+    target.
+    """
+    from algebras.utils.file_format_detector import FileFormat, detect_format
+
+    if detect_format(source_file) in (
+        FileFormat.CSV, FileFormat.TSV, FileFormat.XLSX, FileFormat.XLIFF, FileFormat.PO,
+    ):
+        return False
+    if os.path.abspath(source_file) == os.path.abspath(target_file):
+        return True
+    try:
+        return os.path.samefile(source_file, target_file)  # links, case-insensitive disks
+    except OSError:
+        return False  # one of them does not exist
+
+
+def check_target_is_not_source(source_file: str, target_file: str) -> None:
+    """Raise ValueError if writing target_file would replace the source texts."""
+    if overwrites_source(source_file, target_file):
+        raise ValueError(
+            f"the translation would overwrite the source file {source_file}. Put {LOCALE_PLACEHOLDER} "
+            "in its destination_path in the config, where the language code belongs "
+            f'(for example "src/locales/{LOCALE_PLACEHOLDER}.json")'
+        )
+
+
 def determine_target_path(source_path: str, source_lang: str, target_lang: str) -> str:
     """
     Determine the target file path by replacing the source language folder with target language folder.
@@ -206,6 +238,11 @@ def determine_target_path(source_path: str, source_lang: str, target_lang: str) 
     for i, part in enumerate(path_parts):
         if part == source_lang or part.lower() == source_lang.lower():
             path_parts[i] = target_lang
+            target_path = os.path.join(*path_parts)
+            break
+        # iOS: en.lproj -> fr.lproj
+        if part.lower() == f"{source_lang.lower()}.lproj":
+            path_parts[i] = f"{target_lang}{part[len(source_lang):]}"
             target_path = os.path.join(*path_parts)
             break
         # Check for locale directories like 'en-US', 'es-ES', etc.

@@ -19,6 +19,7 @@ from algebras.utils.lang_validator import (
 )
 from algebras.utils.html_handler import read_html_file
 from algebras.services.project_header import project_headers
+from algebras.utils.source_guidance import report_no_source_files
 
 # Multi-language files: one column per language, counted per language column.
 _MULTI_LANGUAGE = ('.csv', '.tsv', '.xlsx', '.xls')
@@ -375,7 +376,7 @@ def execute(language: Optional[str] = None, config_file: str = None) -> None:
         multi_language_files = scanner.multi_language_files()
         source_files.extend(f for f in multi_language_files if f not in source_files)
         if not source_files:
-            click.echo(click.style(f"No source files found for language '{source_language}'.", fg='yellow'))
+            report_no_source_files(config, source_language)
             return
         
         # Print status header

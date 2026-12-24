@@ -100,6 +100,8 @@ class TestUpdateCommand(unittest.TestCase):
         mock_config.exists.return_value = True
         mock_config.get_languages.return_value = self.languages
         mock_config.get_source_language.return_value = self.source_language
+        mock_config.get_source_files.return_value = {}
+        mock_config.config_path = "/path/to/.algebras.config"
         mock_config_class.return_value = mock_config
         
         # Mock FileScanner to return empty source files
@@ -113,7 +115,7 @@ class TestUpdateCommand(unittest.TestCase):
         mock_scanner_class.return_value = mock_scanner
         
         with patch('algebras.commands.update_command.click.echo') as mock_echo:
-            execute()
+            assert execute() == 1
             
             # Check that the warning message was displayed
             mock_echo.assert_any_call(
