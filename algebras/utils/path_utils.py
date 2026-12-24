@@ -186,8 +186,9 @@ def overwrites_source(source_file: str, target_file: str) -> bool:
 def check_target_is_not_source(source_file: str, target_file: str) -> None:
     """Raise ValueError if writing target_file would replace the source texts."""
     if overwrites_source(source_file, target_file):
+        config_path = source_file.replace(os.sep, "/")  # as written in the config
         raise ValueError(
-            f"the translation would overwrite the source file {source_file}. Put {LOCALE_PLACEHOLDER} "
+            f"the translation would overwrite the source file {config_path}. Put {LOCALE_PLACEHOLDER} "
             "in its destination_path in the config, where the language code belongs "
             f'(for example "src/locales/{LOCALE_PLACEHOLDER}.json")'
         )
