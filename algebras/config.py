@@ -3,11 +3,20 @@ Configuration module for Algebras CLI
 """
 
 import os
+import re
+import shutil
 import yaml
 import glob
 import click
 from colorama import Fore
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
+
+from algebras.utils.path_utils import LOCALE_PLACEHOLDER, resolve_destination_path
+
+# Folders whose subfolders are named after languages: locales/en/common.json
+_LOCALE_FOLDERS = ("locales", "locale", "messages")
+# en, pt-BR, zh_Hans
+_LOCALE_CODE = re.compile(r"^[a-z]{2}(?:[-_][A-Za-z0-9]{2,8})*$")
 
 
 class Config:
@@ -158,8 +167,14 @@ class Config:
         if not detected_languages:
             detected_languages = ["en"]
         
-        # Detect source files and create destination patterns
-        source_files = self._detect_source_files()
+        # Detect source files and create destination patterns. The first language is the source:
+        # English if the project has English files, whatever other languages it has.
+        source_files = self._detect_source_files("en")
+        markers = [self._language_marker(path) for path in source_files]
+        if any(marker is not None and marker[1] == "en" for marker in markers):
+            detected_languages = ["en"] + [lang for lang in detected_languages if lang != "en"]
+        elif detected_languages[0] != "en":
+            source_files = self._detect_source_files(detected_languages[0])
         
         self.data = {
             "languages": detected_languages,
@@ -175,17 +190,17 @@ class Config:
         
         self.save()
     
-    def _detect_source_files(self) -> Dict[str, Dict[str, str]]:
-        """Detect source files and generate destination patterns."""
-        import glob
-        import os
-        
+    def _detect_source_files(self, source_language: str = "en") -> Dict[str, Dict[str, str]]:
+        """Detect the source language's files and generate their destination patterns."""
         source_files = {}
+        source_dir = glob.escape(source_language)
         
         # Common patterns to detect source files
         patterns = [
             "src/locales/*.json",
-            "locales/*.json", 
+            "locales/*.json",
+            f"src/locales/{source_dir}/*.json",
+            f"locales/{source_dir}/*.json",
             "src/i18n/*.json",
             "i18n/*.json",
             "public/locales/*/*.json",
@@ -193,6 +208,10 @@ class Config:
             "locales/*/*.po",
             "src/locale/*/*.po",
             "src/locales/*/*.po",
+            "locale/*/LC_MESSAGES/*.po",
+            "locales/*/LC_MESSAGES/*.po",
+            "src/locale/*/LC_MESSAGES/*.po",
+            "src/locales/*/LC_MESSAGES/*.po",
             "**/values/*.xml",
             "**/*.strings",
             "**/*.stringsdict"
@@ -200,50 +219,148 @@ class Config:
         
         for pattern in patterns:
             for file_path in glob.glob(pattern, recursive=True):
-                if os.path.isfile(file_path):
-                    # Generate destination pattern based on file type and location
-                    destination_pattern = self._generate_destination_pattern(file_path)
-                    if destination_pattern:
-                        source_files[file_path] = {
-                            "destination_path": destination_pattern
-                        }
+                # Forward slashes on every OS, so the config is portable
+                file_path = file_path.replace(os.sep, "/")
+                if (
+                    os.path.isfile(file_path)
+                    and not self._is_translation(file_path, source_language)
+                    and not self._is_suffix_output(file_path, source_language)
+                ):
+                    source_files[file_path] = {
+                        "destination_path": self._destination_for(file_path, source_language)
+                    }
         
         return source_files
     
-    def _generate_destination_pattern(self, file_path: str) -> str:
-        """Generate destination pattern for a source file."""
-        import os
+    def _destination_for(self, file_path: str, source_language: str) -> str:
+        """
+        The generated destination pattern, except that a project which already has translations where
+        older versions wrote them (locales/en.fr.json) keeps that path. Not for iOS, which ignores
+        en.lproj/Localizable.fr.strings.
+        """
+        if ".lproj/" not in file_path and self.suffix_outputs(file_path):
+            name, ext = os.path.splitext(file_path)
+            return f"{name}.{LOCALE_PLACEHOLDER}{ext}"
+        return self._generate_destination_pattern(file_path, source_language)
+    
+    @staticmethod
+    def suffix_outputs(file_path: str) -> List[str]:
+        """Existing files named like file_path plus a language: locales/en.json -> locales/en.fr.json"""
+        name, ext = os.path.splitext(file_path)
+        return sorted(
+            path.replace(os.sep, "/")
+            for path in glob.glob(f"{glob.escape(name)}.*{glob.escape(ext)}")
+            if _LOCALE_CODE.match(path[len(name) + 1:-len(ext)])
+        )
+    
+    def _is_suffix_output(self, file_path: str, source_language: str) -> bool:
+        """True for locales/en.fr.json if locales/en.json exists: older versions wrote it from there."""
+        name, ext = os.path.splitext(file_path)
+        base, _, code = name.rpartition(".")
+        if not base or not _LOCALE_CODE.match(code) or not os.path.isfile(base + ext):
+            return False
+        marker = self._language_marker(base + ext)
+        return marker is not None and marker[1] in (source_language, "Base")
+    
+    @staticmethod
+    def _language_marker(file_path: str) -> Optional[Tuple[int, str, str]]:
+        """
+        Where a path (with forward slashes) names its language: (index of the path segment,
+        language, rest of the segment). None if it does not.
         
+        locales/en/common.json -> (1, "en", ""), locales/en.json -> (1, "en", ".json"),
+        App/en.lproj/Localizable.strings -> (1, "en", ".lproj")
+        """
+        parts = file_path.split("/")
+        for i, part in enumerate(parts[:-1]):
+            if part.endswith(".lproj"):
+                return i, part[:-len(".lproj")], ".lproj"
+            if part in _LOCALE_FOLDERS and i + 1 < len(parts) - 1 and _LOCALE_CODE.match(parts[i + 1]):
+                return i + 1, parts[i + 1], ""
+        stem, ext = os.path.splitext(parts[-1])
+        if _LOCALE_CODE.match(stem):
+            return len(parts) - 1, stem, ext
+        return None
+    
+    def _is_translation(self, file_path: str, source_language: str) -> bool:
+        """
+        True if the file is another language's version of a source file: the same path exists for
+        the source language. (Without that check, locales/ui.json would pass for a language.)
+        """
+        marker = self._language_marker(file_path)
+        if marker is None:
+            return False
+        index, language, rest = marker
+        if language == source_language:
+            return False
+        parts = file_path.split("/")
+        candidates = [source_language]
+        if rest == ".lproj" and language != "Base":
+            candidates.append("Base")
+        return any(
+            os.path.isfile("/".join(parts[:index] + [candidate + rest] + parts[index + 1:]))
+            for candidate in candidates
+        )
+    
+    def _generate_destination_pattern(self, file_path: str, source_language: str = "en") -> str:
+        """Generate the destination pattern for a source file. It always has the placeholder."""
         # Handle Android values structure
         if file_path.endswith('.xml'):
             path_parts = os.path.normpath(file_path).split(os.sep)
             for i, part in enumerate(path_parts):
-                if part == "values":
-                    # Convert /values/ to /values-%algebras_locale_code%/
-                    path_parts[i] = "values-%algebras_locale_code%"
-                    return os.path.join(*path_parts)
-                elif part.startswith("values-"):
-                    # Replace /values-{lang}/ with /values-%algebras_locale_code%/
-                    path_parts[i] = "values-%algebras_locale_code%"
+                if part == "values" or part.startswith("values-"):
+                    # Convert /values/ or /values-{lang}/ to /values-%algebras_locale_code%/
+                    path_parts[i] = f"values-{LOCALE_PLACEHOLDER}"
                     return os.path.join(*path_parts)
         
-        # Handle language-specific directory patterns
-        if "/locales/" in file_path or "\\locales\\" in file_path:
-            # Replace language code with placeholder
-            import re
-            # Match patterns like /en/, /fr/, etc.
-            pattern = r'/([a-z]{2})/'
-            return re.sub(pattern, '/%algebras_locale_code%/', file_path)
-        
-        # Handle other language patterns
-        if "/messages/" in file_path or "\\messages\\" in file_path:
-            import re
-            pattern = r'/([a-z]{2})/'
-            return re.sub(pattern, '/%algebras_locale_code%/', file_path)
+        file_path = file_path.replace("\\", "/")
+        marker = self._language_marker(file_path)
+        if marker is not None:
+            index, language, rest = marker
+            parts = file_path.split("/")
+            # A file name only counts as a language if it is the source language (not ui.json)
+            if index < len(parts) - 1 or language == source_language:
+                parts[index] = LOCALE_PLACEHOLDER + rest
+                return "/".join(parts)
         
         # Default: add language suffix to filename
         name, ext = os.path.splitext(file_path)
-        return f"{name}.%algebras_locale_code%{ext}"
+        return f"{name}.{LOCALE_PLACEHOLDER}{ext}"
+    
+    def backup(self) -> str:
+        """Copy the configuration file next to itself, never over an earlier backup."""
+        backup_path = f"{self.config_path}.bak"
+        number = 1
+        while os.path.exists(backup_path):
+            backup_path = f"{self.config_path}.bak.{number}"
+            number += 1
+        shutil.copy2(self.config_path, backup_path)
+        return backup_path
+    
+    def unlisted_source_files(self) -> Dict[str, Dict[str, str]]:
+        """
+        Detected source files that the configuration does not list, with their mappings. Files that
+        an existing mapping writes to are not source files.
+        """
+        self.load()
+        known = set()
+        for source_file, source_config in (self.data.get("source_files") or {}).items():
+            known.add(os.path.normpath(source_file))
+            pattern = (source_config or {}).get("destination_path", "")
+            for language in self.get_languages():
+                known.add(os.path.normpath(resolve_destination_path(pattern, language, self)))
+        return {
+            path: source_config
+            for path, source_config in self._detect_source_files(self.get_source_language()).items()
+            if os.path.normpath(path) not in known
+        }
+    
+    def add_source_files(self, source_files: Dict[str, Dict[str, str]]) -> str:
+        """Add mappings, keep everything else. Returns the path of the backup made before that."""
+        backup_path = self.backup()
+        self.data["source_files"] = {**(self.data.get("source_files") or {}), **source_files}
+        self.save()
+        return backup_path
     
     def get_languages(self) -> List[str]:
         """Get the list of languages."""

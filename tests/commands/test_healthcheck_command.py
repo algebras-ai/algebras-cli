@@ -79,6 +79,7 @@ class TestHealthcheckExecute:
         mock_config.get_languages.return_value = ["en", "fr"]
         mock_config.get_source_language.return_value = "en"
         mock_config.get_source_files.return_value = None
+        mock_config.config_path = "/path/to/.algebras.config"
         
         mock_scanner = MagicMock(spec=FileScanner)
         mock_scanner.group_files_by_language.return_value = {"en": [], "fr": ["messages.fr.json"]}
@@ -91,7 +92,7 @@ class TestHealthcheckExecute:
             exit_code = healthcheck_command.execute()
             
             assert exit_code == 0
-            mock_echo.assert_called_with(
+            mock_echo.assert_any_call(
                 click.style("No source files found for language 'en'.", fg='yellow')
             )
 

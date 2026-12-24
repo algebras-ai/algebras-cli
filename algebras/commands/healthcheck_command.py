@@ -20,6 +20,7 @@ from algebras.utils.lang_validator import (
 from algebras.utils.html_handler import read_html_file
 from algebras.utils.translation_validator import validate_translation, placeholder_issues, Issue
 from algebras.utils.path_utils import resolve_destination_path
+from algebras.utils.source_guidance import report_no_source_files
 from algebras.services.placeholders import profile_for_path
 
 
@@ -73,7 +74,7 @@ def execute(language: Optional[str] = None, output_format: str = 'console',
         files_by_language = scanner.group_files_by_language()
         
         if not files_by_language.get(source_language, []) and not scanner.multi_language_files():
-            click.echo(click.style(f"No source files found for language '{source_language}'.", fg='yellow'))
+            report_no_source_files(config, source_language)
             return 0
         
         # Collect all issues

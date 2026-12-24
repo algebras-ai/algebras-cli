@@ -14,6 +14,7 @@ from algebras.services.file_scanner import FileScanner
 from algebras.utils.android_xml_handler import read_android_xml_file
 from algebras.utils.ios_strings_handler import read_ios_strings_file
 from algebras.utils.po_handler import read_po_file
+from algebras.utils.source_guidance import report_no_source_files
 
 
 def execute(language: Optional[str] = None, config_file: str = None) -> None:
@@ -84,7 +85,7 @@ def execute(language: Optional[str] = None, config_file: str = None) -> None:
         target_files = files_by_language.get(target_language, [])
         
         if not source_files:
-            click.echo(f"{Fore.YELLOW}No source files found for language '{source_language}'.{Fore.RESET}")
+            report_no_source_files(config, source_language)
             return
         
         if not target_files:

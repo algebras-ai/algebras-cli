@@ -75,7 +75,14 @@ from algebras.utils.lang_validator import (
 from algebras.config import Config
 from algebras.services.glossary_check import check_glossary
 from algebras.services.file_scanner import FileScanner
-from algebras.utils.path_utils import determine_target_path, resolve_destination_path
+from algebras.utils.path_utils import (
+    LOCALE_PLACEHOLDER,
+    check_target_is_not_source,
+    determine_target_path,
+    overwrites_source,
+    resolve_destination_path,
+)
+from algebras.utils.source_guidance import report_no_source_files
 from algebras.utils.git_utils import is_git_available
 from algebras.utils.file_writer import IncrementalFileWriter
 from algebras.utils.json_i18n import expand_i18next_source_file
@@ -161,6 +168,58 @@ def _available_keys(handler, content: Any) -> Set[str]:
     except Exception:  # noqa: BLE001 - only used to recognise keys that contain commas
         pass
     return keys
+
+
+def _in_lproj(source_file: str, source_language: str) -> bool:
+    """True for an iOS source file: App/en.lproj/Localizable.strings"""
+    folder = os.path.basename(os.path.dirname(source_file))
+    return folder.lower() == f"{source_language.lower()}.lproj"
+
+
+def _drop_ios_leftovers(source_files: List[str], source_language: str, languages: List[str]) -> List[str]:
+    """
+    Without en.lproj/Localizable.fr.strings, which older versions wrote next to
+    Localizable.strings: it holds French, not source texts.
+    """
+    leftovers = {
+        _ios_leftover(f, lang)
+        for f in source_files
+        if _in_lproj(f, source_language)
+        for lang in languages
+        if lang != source_language
+    }
+    return [f for f in source_files if f not in leftovers]
+
+
+def _ios_leftover(source_file: str, target_lang: str) -> str:
+    name, ext = os.path.splitext(source_file)
+    return f"{name}.{target_lang}{ext}"
+
+
+def _check_unmapped_target(
+    source_file: str, target_file: str, source_language: str, target_lang: str, replaces: bool
+) -> None:
+    """
+    For a source file that is not listed in the config and whose target path older versions did not
+    use: raise ValueError instead of replacing translations that may be somebody's own work.
+    """
+    source = source_file.replace(os.sep, "/")
+    target = target_file.replace(os.sep, "/")
+    if _in_lproj(source_file, source_language):
+        leftover = _ios_leftover(source_file, target_lang)
+        if os.path.exists(leftover):
+            raise ValueError(
+                f"{leftover.replace(os.sep, '/')} was written by an older version and iOS ignores it. "
+                f"Move it to {target}, or delete it, then run this command again"
+            )
+    if replaces:
+        pattern = Config()._generate_destination_pattern(source, source_language)
+        raise ValueError(
+            f"{target} already exists and would be replaced, but {source} is not listed in the config. "
+            f"To allow it, add under source_files: \"{source}\": {{destination_path: \"{pattern}\"}} "
+            "(then only listed files are translated). To replace it once, use --force. "
+            "To add only missing keys, use --only-missing"
+        )
 
 
 def _each_file(target_languages: List[str], source_files: List[str]):
@@ -544,10 +603,12 @@ def _process_all_files(
 
         # Get source files
         source_files = files_by_language.get(source_language, [])
+        mapped = bool(config.get_source_files())
+        if not mapped:
+            source_files = _drop_ios_leftovers(source_files, source_language, config.get_languages())
         if not source_files:
-            click.echo(
-                f"{Fore.YELLOW}No source files found for language '{source_language}'.\x1b[0m"
-            )
+            report_no_source_files(config, source_language)
+            stats.fatal = True  # nothing could be translated: exit code 1
             return
 
         click.echo(
@@ -681,6 +742,7 @@ def _process_all_files(
                                 has_lang_directory = any(
                                     part == source_language
                                     or part.lower() == source_language.lower()
+                                    or part.lower() == f"{source_language.lower()}.lproj"
                                     for part in source_dir_parts
                                 )
 
@@ -741,6 +803,25 @@ def _process_all_files(
 
                     target_file = xlsx_output_path(target_file)
                     target_basename = os.path.basename(target_file)
+
+                if overwrites_source(source_file, target_file):
+                    if source_file_config is not None and LOCALE_PLACEHOLDER in destination_pattern:
+                        # The mapping is fine: this "source" is itself the target language's file
+                        # (older versions of 'init' listed every language's files as sources).
+                        click.echo(
+                            f"  {Fore.YELLOW}Skipping {source_file}: it is the '{target_lang}' file itself\x1b[0m"
+                        )
+                        continue
+                    check_target_is_not_source(source_file, target_file)
+
+                # Unmapped files that older versions did not find, or translated to another path
+                newly_handled = not mapped and (
+                    source_file in scanner.last_resort_files or _in_lproj(source_file, source_language)
+                )
+                if newly_handled:
+                    _check_unmapped_target(
+                        source_file, target_file, source_language, target_lang, replaces=False
+                    )
 
                 os.makedirs(target_dirname, exist_ok=True)
 
@@ -990,6 +1071,10 @@ def _process_all_files(
                     except Exception as e:
                         raise RuntimeError(f"error translating missing keys: {e}") from e
                 else:
+                    if newly_handled and not force and os.path.exists(target_file):
+                        _check_unmapped_target(
+                            source_file, target_file, source_language, target_lang, replaces=True
+                        )
                     # Translate the full file
                     click.echo(
                         f"  {Fore.GREEN}Translating {source_basename} to {target_basename}...\x1b[0m"
@@ -1402,6 +1487,8 @@ def _process_outdated_files(
             stats = RunStats(verbose)
         # An error fails this file only; the other files are still translated.
         with stats.file(f"{target_file} ({target_lang})", translator):
+            check_target_is_not_source(source_file, target_file)
+
             # Get handler for file format
             handler = get_handler(source_file, config)
 
@@ -1659,6 +1746,8 @@ def _process_missing_keys_files(
             stats = RunStats(verbose)
         # An error fails this file only; the other files are still translated.
         with stats.file(f"{target_file} ({target_lang})", translator):
+            check_target_is_not_source(source_file, target_file)
+
             # Get handler for file format
             handler = get_handler(source_file, config)
 
@@ -1808,6 +1897,8 @@ def _process_outdated_keys_files(
             stats = RunStats(verbose)
         # An error fails this file only; the other files are still translated.
         with stats.file(f"{target_file} ({target_lang})", translator):
+            check_target_is_not_source(source_file, target_file)
+
             # Get handler for file format
             handler = get_handler(source_file, config)
 
