@@ -54,6 +54,8 @@ class FileScanner:
             specific_locale_patterns = [
                 "src/locales/*.json",
                 "locales/*.json",
+                "src/locales/*/*.json",  # src/locales/{lang}/common.json
+                "locales/*/*.json",
                 "src/i18n/*.json",
                 "i18n/*.json",
                 "public/locales/*/*.json",  # Add support for public/locales/{lang}/common.json

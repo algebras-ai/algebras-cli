@@ -57,7 +57,7 @@ class TestInitCommand:
             assert not mock_config.create_default.called
             
             # Verify output message
-            mock_echo.assert_called_once_with(f"{click.style('Config file already exists. Use --force to overwrite.', fg='yellow')}")
+            mock_echo.assert_called_once_with(f"{click.style('Config file already exists. Use --force to add newly detected source files.', fg='yellow')}")
 
     def test_execute_existing_config_with_force(self):
         """Test execute with existing config and force option"""
@@ -66,6 +66,7 @@ class TestInitCommand:
         mock_config.exists.return_value = True
         mock_config.config_path = "/path/to/.algebras.config"
         mock_config.data = {"api": {"provider": "algebras-ai"}}
+        mock_config.refresh_source_files.return_value = (["src/locales/en/common.json"], "/path/to/.algebras.config.bak")
         
         # Patch Config and click.echo
         with patch("algebras.commands.init_command.Config", return_value=mock_config), \
@@ -76,11 +77,12 @@ class TestInitCommand:
             
             # Verify Config was used correctly
             assert mock_config.exists.called
-            assert mock_config.create_default.called
+            assert mock_config.refresh_source_files.called
+            assert not mock_config.create_default.called
             
             # Verify output messages
             mock_echo.assert_any_call(f"{click.style('Initializing Algebras project...', fg='green')}")
-            mock_echo.assert_any_call(f"{click.style('✓ Created configuration file: ', fg='green')}{mock_config.config_path}")
+            mock_echo.assert_any_call(f"{click.style('✓ Updated configuration file: ', fg='green')}{mock_config.config_path}")
 
     def test_execute_integration(self):
         """Test execute with the CLI runner"""

@@ -35,7 +35,7 @@ def cli(ctx, config_file, project_id):
 
 
 @cli.command("init")
-@click.option("--force", is_flag=True, help="Force initialization even if a config file exists.")
+@click.option("--force", is_flag=True, help="Add newly detected source files to an existing config (settings are kept, a backup is saved).")
 @click.option("--verbose", is_flag=True, help="Show detailed information about locale detection.")
 @click.option("--provider", help="Set the default provider (e.g., 'algebras-ai').")
 @click.pass_context
