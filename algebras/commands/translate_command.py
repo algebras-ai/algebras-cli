@@ -170,6 +170,58 @@ def _available_keys(handler, content: Any) -> Set[str]:
     return keys
 
 
+def _in_lproj(source_file: str, source_language: str) -> bool:
+    """True for an iOS source file: App/en.lproj/Localizable.strings"""
+    folder = os.path.basename(os.path.dirname(source_file))
+    return folder.lower() == f"{source_language.lower()}.lproj"
+
+
+def _drop_ios_leftovers(source_files: List[str], source_language: str, languages: List[str]) -> List[str]:
+    """
+    Without en.lproj/Localizable.fr.strings, which older versions wrote next to
+    Localizable.strings: it holds French, not source texts.
+    """
+    leftovers = {
+        _ios_leftover(f, lang)
+        for f in source_files
+        if _in_lproj(f, source_language)
+        for lang in languages
+        if lang != source_language
+    }
+    return [f for f in source_files if f not in leftovers]
+
+
+def _ios_leftover(source_file: str, target_lang: str) -> str:
+    name, ext = os.path.splitext(source_file)
+    return f"{name}.{target_lang}{ext}"
+
+
+def _check_unmapped_target(
+    source_file: str, target_file: str, source_language: str, target_lang: str, replaces: bool
+) -> None:
+    """
+    For a source file that is not listed in the config and whose target path older versions did not
+    use: raise ValueError instead of replacing translations that may be somebody's own work.
+    """
+    source = source_file.replace(os.sep, "/")
+    target = target_file.replace(os.sep, "/")
+    if _in_lproj(source_file, source_language):
+        leftover = _ios_leftover(source_file, target_lang)
+        if os.path.exists(leftover):
+            raise ValueError(
+                f"{leftover.replace(os.sep, '/')} was written by an older version and iOS ignores it. "
+                f"Move it to {target}, or delete it, then run this command again"
+            )
+    if replaces:
+        pattern = Config()._generate_destination_pattern(source, source_language)
+        raise ValueError(
+            f"{target} already exists and would be replaced, but {source} is not listed in the config. "
+            f"To allow it, add under source_files: \"{source}\": {{destination_path: \"{pattern}\"}} "
+            "(then only listed files are translated). To replace it once, use --force. "
+            "To add only missing keys, use --only-missing"
+        )
+
+
 def _each_file(target_languages: List[str], source_files: List[str]):
     """(target language, source file) pairs, announcing each language."""
     for target_lang in target_languages:
@@ -551,6 +603,9 @@ def _process_all_files(
 
         # Get source files
         source_files = files_by_language.get(source_language, [])
+        mapped = bool(config.get_source_files())
+        if not mapped:
+            source_files = _drop_ios_leftovers(source_files, source_language, config.get_languages())
         if not source_files:
             report_no_source_files(config, source_language)
             stats.fatal = True  # nothing could be translated: exit code 1
@@ -758,6 +813,15 @@ def _process_all_files(
                         )
                         continue
                     check_target_is_not_source(source_file, target_file)
+
+                # Unmapped files that older versions did not find, or translated to another path
+                newly_handled = not mapped and (
+                    source_file in scanner.last_resort_files or _in_lproj(source_file, source_language)
+                )
+                if newly_handled:
+                    _check_unmapped_target(
+                        source_file, target_file, source_language, target_lang, replaces=False
+                    )
 
                 os.makedirs(target_dirname, exist_ok=True)
 
@@ -1007,6 +1071,10 @@ def _process_all_files(
                     except Exception as e:
                         raise RuntimeError(f"error translating missing keys: {e}") from e
                 else:
+                    if newly_handled and not force and os.path.exists(target_file):
+                        _check_unmapped_target(
+                            source_file, target_file, source_language, target_lang, replaces=True
+                        )
                     # Translate the full file
                     click.echo(
                         f"  {Fore.GREEN}Translating {source_basename} to {target_basename}...\x1b[0m"

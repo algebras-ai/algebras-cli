@@ -221,12 +221,46 @@ class Config:
             for file_path in glob.glob(pattern, recursive=True):
                 # Forward slashes on every OS, so the config is portable
                 file_path = file_path.replace(os.sep, "/")
-                if os.path.isfile(file_path) and not self._is_translation(file_path, source_language):
+                if (
+                    os.path.isfile(file_path)
+                    and not self._is_translation(file_path, source_language)
+                    and not self._is_suffix_output(file_path, source_language)
+                ):
                     source_files[file_path] = {
-                        "destination_path": self._generate_destination_pattern(file_path, source_language)
+                        "destination_path": self._destination_for(file_path, source_language)
                     }
         
         return source_files
+    
+    def _destination_for(self, file_path: str, source_language: str) -> str:
+        """
+        The generated destination pattern, except that a project which already has translations where
+        older versions wrote them (locales/en.fr.json) keeps that path. Not for iOS, which ignores
+        en.lproj/Localizable.fr.strings.
+        """
+        if ".lproj/" not in file_path and self.suffix_outputs(file_path):
+            name, ext = os.path.splitext(file_path)
+            return f"{name}.{LOCALE_PLACEHOLDER}{ext}"
+        return self._generate_destination_pattern(file_path, source_language)
+    
+    @staticmethod
+    def suffix_outputs(file_path: str) -> List[str]:
+        """Existing files named like file_path plus a language: locales/en.json -> locales/en.fr.json"""
+        name, ext = os.path.splitext(file_path)
+        return sorted(
+            path.replace(os.sep, "/")
+            for path in glob.glob(f"{glob.escape(name)}.*{glob.escape(ext)}")
+            if _LOCALE_CODE.match(path[len(name) + 1:-len(ext)])
+        )
+    
+    def _is_suffix_output(self, file_path: str, source_language: str) -> bool:
+        """True for locales/en.fr.json if locales/en.json exists: older versions wrote it from there."""
+        name, ext = os.path.splitext(file_path)
+        base, _, code = name.rpartition(".")
+        if not base or not _LOCALE_CODE.match(code) or not os.path.isfile(base + ext):
+            return False
+        marker = self._language_marker(base + ext)
+        return marker is not None and marker[1] in (source_language, "Base")
     
     @staticmethod
     def _language_marker(file_path: str) -> Optional[Tuple[int, str, str]]:
@@ -303,36 +337,30 @@ class Config:
         shutil.copy2(self.config_path, backup_path)
         return backup_path
     
-    def refresh_source_files(self) -> Tuple[List[str], Optional[str]]:
+    def unlisted_source_files(self) -> Dict[str, Dict[str, str]]:
         """
-        Add newly detected source files to an existing configuration. Languages, settings and
-        existing mappings are kept. The file is only rewritten (after a backup) if there is
-        something to add.
-        
-        Returns:
-            The added source files and the path of the backup (None if nothing was added)
+        Detected source files that the configuration does not list, with their mappings. Files that
+        an existing mapping writes to are not source files.
         """
         self.load()
-        source_files = self.data.get("source_files") or {}
         known = set()
-        for source_file, source_config in source_files.items():
+        for source_file, source_config in (self.data.get("source_files") or {}).items():
             known.add(os.path.normpath(source_file))
             pattern = (source_config or {}).get("destination_path", "")
             for language in self.get_languages():
                 known.add(os.path.normpath(resolve_destination_path(pattern, language, self)))
-        
-        added = {
+        return {
             path: source_config
             for path, source_config in self._detect_source_files(self.get_source_language()).items()
             if os.path.normpath(path) not in known
         }
-        if not added:
-            return [], None
-        
+    
+    def add_source_files(self, source_files: Dict[str, Dict[str, str]]) -> str:
+        """Add mappings, keep everything else. Returns the path of the backup made before that."""
         backup_path = self.backup()
-        self.data["source_files"] = {**source_files, **added}
+        self.data["source_files"] = {**(self.data.get("source_files") or {}), **source_files}
         self.save()
-        return list(added), backup_path
+        return backup_path
     
     def get_languages(self) -> List[str]:
         """Get the list of languages."""

@@ -249,25 +249,37 @@ def test_ios_translation_goes_to_its_own_lproj(project, api, mapped):
 # --- init --force ----------------------------------------------------------------------------
 
 
-def test_force_adds_new_files_and_keeps_everything_else(project):
-    _write("custom/en.json")
-    custom = {"custom/en.json": {"destination_path": f"out/{CODE}.json"}}
-    _config(custom, languages=["en", {"pt": "pt-BR"}, "fr"], batch_size=17)
+def test_force_adds_files_when_the_config_finds_none(project):
+    gone = {"gone/en.json": {"destination_path": f"gone/{CODE}.json"}}
+    _config(gone, languages=["en", {"pt": "pt-BR"}, "fr"], batch_size=17)
     before = Path(".algebras.config").read_text(encoding="utf-8")
+    Path(".algebras.config.bak").write_text("earlier backup", encoding="utf-8")
     _write(EXAMPLE)
 
     result = _run("init", "--force")
-    assert EXAMPLE in result.output and ".algebras.config.bak" in result.output
+    assert EXAMPLE in result.output and ".algebras.config.bak.1" in result.output
     data = _load()
     assert data["languages"] == ["en", {"pt": "pt-BR"}, "fr"]
     assert data["batch_size"] == 17
-    assert data["source_files"] == {**custom, EXAMPLE: {"destination_path": f"src/locales/{CODE}/common.json"}}
-    assert Path(".algebras.config.bak").read_text(encoding="utf-8") == before
+    assert data["source_files"] == {**gone, EXAMPLE: {"destination_path": f"src/locales/{CODE}/common.json"}}
+    assert Path(".algebras.config.bak").read_text(encoding="utf-8") == "earlier backup"
+    assert Path(".algebras.config.bak.1").read_text(encoding="utf-8") == before
 
-    _write("locales/en/more.json")
-    _run("init", "--force")
-    assert Path(".algebras.config.bak").read_text(encoding="utf-8") == before
-    assert Path(".algebras.config.bak.1").exists()
+
+@pytest.mark.parametrize("source_files, working_file", [
+    ({"custom/en.json": {"destination_path": f"custom/{CODE}.json"}}, "custom/en.json"),
+    ({}, "lib/l10n/app_en.arb"),
+])
+def test_force_only_lists_new_files_when_the_config_works(project, source_files, working_file):
+    _write(working_file)
+    _write(EXAMPLE)
+    _config(source_files)
+    before = Path(".algebras.config").read_text(encoding="utf-8")
+    result = _run("init", "--force")
+    assert "unchanged" in result.output
+    assert f'"{EXAMPLE}":' in result.output
+    assert Path(".algebras.config").read_text(encoding="utf-8") == before
+    assert not Path(".algebras.config.bak").exists()
 
 
 def test_force_leaves_the_file_alone_when_nothing_is_new(project):
@@ -323,3 +335,118 @@ def test_multi_language_csv_may_be_its_own_target(project, api):
     assert _run("translate").exit_code == 0
     text = Path("loc/strings.csv").read_text(encoding="utf-8")
     assert "Hello" in text and "fr:Hello" in text
+
+
+# --- projects that work today keep doing the same ------------------------------------------------
+
+
+@pytest.mark.parametrize("path, content", [
+    ("lib/l10n/app_en.arb", '{"@@locale": "en", "hi": "Hello"}'),
+    ("src/locales/en.json", '{"hi": "Hello"}'),
+])
+def test_unmapped_project_that_finds_files_does_not_pick_up_more(project, api, path, content):
+    _write(path, content)
+    _write(EXAMPLE, '{"new": "Do not translate me"}')
+    _config({})
+    assert _run("translate").exit_code == 0
+    assert "Do not translate me" not in api
+    assert not Path("src/locales/fr").exists()
+
+
+def test_csv_project_does_not_pick_up_more(project, api):
+    _write("loc/strings.csv", "key,en,fr\nhi,Hello,Salut\n")
+    _write(EXAMPLE)
+    _config({})
+    assert "common.json" not in _run("status").output
+
+
+def test_path_rules_exclusion_applies_to_the_last_resort(project, api):
+    _write(EXAMPLE)
+    _config({}, path_rules=["!src/locales/**"])
+    assert FIRST_LINE in _run("translate").output
+
+
+NEW_PATHS = [
+    ("src/locales/en/common.json", "src/locales/fr/common.json", '{"hi": "%s"}'),
+    ("App/en.lproj/Localizable.strings", "App/fr.lproj/Localizable.strings", '"hi" = "%s";\n'),
+]
+
+
+@pytest.mark.parametrize("source, target, template", NEW_PATHS)
+def test_unmapped_existing_translation_is_not_replaced(project, api, source, target, template):
+    _write(source, template % "Hello")
+    _write(target, template % "Salut")
+    os.utime(target, (1e9, 1e9))
+    _config({})
+
+    result = _run("translate")
+    assert result.exit_code == 1
+    assert f"{target} already exists and would be replaced" in result.output
+    assert api == []
+    for args in (["translate", "--only-missing"], ["update"]):
+        assert _run(*args).exit_code == 0
+    assert "Salut" in Path(target).read_text(encoding="utf-8")
+
+    assert _run("translate", "--force").exit_code == 0
+    assert "fr:Hello" in Path(target).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("source, target, template", NEW_PATHS)
+def test_unmapped_translation_that_is_up_to_date_passes(project, api, source, target, template):
+    _write(source, template % "Hello")
+    os.utime(source, (1e9, 1e9))
+    _write(target, template % "Salut")
+    _config({})
+    assert _run("translate").exit_code == 0
+    assert api == []
+
+
+def test_path_rules_project_still_replaces_outdated_translations(project, api):
+    """path_rules found these files before, so nothing changes for them."""
+    _write(EXAMPLE)
+    _write("src/locales/fr/common.json", '{"hi": "Salut"}')
+    os.utime("src/locales/fr/common.json", (1e9, 1e9))
+    _config({}, path_rules=["src/locales/**/*.json"])
+    assert _run("translate").exit_code == 0
+    assert "fr:Hello" in Path("src/locales/fr/common.json").read_text(encoding="utf-8")
+
+
+def test_old_ios_output_is_an_error(project, api):
+    old = "App/en.lproj/Localizable.fr.strings"
+    _write("App/en.lproj/Localizable.strings", '"hi" = "Hello";\n')
+    _write(old, '"hi" = "Bonjour";\n')
+    _config({}, languages=("en", "fr", "de"))
+    result = _run("translate")
+    assert result.exit_code == 1
+    assert f"{old} was written by an older version and iOS ignores it" in result.output
+    assert "Move it to App/fr.lproj/Localizable.strings" in result.output
+    assert not Path("App/fr.lproj").exists()
+    assert os.listdir("App/de.lproj") == ["Localizable.strings"]
+    assert "Bonjour" not in api
+
+
+def test_old_ios_output_does_not_matter_to_a_mapped_project(project, api):
+    source = "App/en.lproj/Localizable.strings"
+    _write(source, '"hi" = "Hello";\n')
+    _write("App/en.lproj/Localizable.fr.strings", '"hi" = "Bonjour";\n')
+    _config({source: {"destination_path": f"App/{CODE}.lproj/Localizable.strings"}})
+    assert _run("translate").exit_code == 0
+
+
+def test_init_warns_about_old_ios_output(project):
+    source = "App/en.lproj/Localizable.strings"
+    _write(source)
+    _write("App/en.lproj/Localizable.fr.strings")
+    assert "iOS ignores App/en.lproj/Localizable.fr.strings" in _run("init").output
+    assert _mappings() == {source: f"App/{CODE}.lproj/Localizable.strings"}
+
+
+@pytest.mark.parametrize("source, old, kept", [
+    ("locales/en.json", "locales/en.fr.json", f"locales/en.{CODE}.json"),
+    ("locale/en/django.po", "locale/en/django.pt-BR.po", f"locale/en/django.{CODE}.po"),
+])
+def test_init_keeps_the_path_of_existing_translations(project, source, old, kept):
+    _write(source)
+    _write(old)
+    _run("init")
+    assert _mappings() == {source: kept}

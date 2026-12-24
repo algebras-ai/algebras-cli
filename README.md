@@ -288,8 +288,9 @@ setx ALGEBRAS_API_KEY "your_api_key_here"
 # Basic initialization
 algebras init
 
-# Add newly detected source files to an existing config (languages, settings and
-# mappings are kept; the previous version is saved as .algebras.config.bak)
+# Check an existing config. If none of its source files exist, detected ones are added
+# (everything else is kept; the previous version is saved as .algebras.config.bak).
+# Otherwise nothing changes, and detected files that are not listed are shown.
 algebras init --force
 
 # Verbose output with locale detection details
@@ -564,7 +565,7 @@ algebras glossary push glossary.csv --name "My Glossary" --debug
 
 Terms are approved up to 500 per request. `algebras translate` warns when its glossary has no approved terms.
 
-**Note:** Source file mappings are now configured directly in the `.algebras.config` file. Use `algebras init --force` to add newly detected source files to it.
+**Note:** Source file mappings are now configured directly in the `.algebras.config` file. `algebras init --force` shows mappings for detected files that are not listed there.
 
 ## Advanced Features
 
@@ -870,8 +871,8 @@ source_files:
 ```
 
 To migrate:
-1. Run `algebras init --force` to add `source_files` mappings for the files it detects
-2. Review and adjust the generated `source_files` mappings as needed
+1. Run `algebras init --force`. It shows `source_files` mappings for the files it detects (and adds them if your current config finds none)
+2. Add the mappings you need to `.algebras.config` and adjust them
 3. Remove any `path_rules` entries from your configuration
 
 ### Environment Variables
@@ -909,12 +910,21 @@ The following environment variables can be used to configure the Algebras CLI:
 - If you have none yet, create one, for example `src/locales/en/common.json` (see [Quick Start](#quick-start)), and run `algebras translate` again
 - If your files are somewhere else, map them under `source_files` in `.algebras.config` (see [Source Files Configuration](#source-files-configuration))
 - If the message lists missing files, create them or correct their paths. Paths are relative to the folder you run `algebras` in
-- `algebras init --force` adds newly detected source files to an existing config and keeps the rest
+- `algebras init --force` adds detected source files if the config finds none, and keeps the rest
 - `translate` and `update` exit with code `1` in this case
 
 **"the translation would overwrite the source file"**
 - The file's `destination_path` has no language placeholder, so the translation would replace your original texts
 - Put `%algebras_locale_code%` where the language code belongs, for example `"src/locales/en.json"` with `destination_path: "src/locales/%algebras_locale_code%.json"`
+
+**"already exists and would be replaced, but ... is not listed in the config"**
+- `translate` found the source file by itself, and a translation that may be your own work already exists
+- To let `translate` keep that translation up to date, list the source file under `source_files` as the message shows (`algebras init --force` adds or shows the mapping)
+- Use `--only-missing` to add only missing keys, or `--force` to replace the translation once
+
+**"was written by an older version and iOS ignores it"**
+- iOS reads translations from one folder per language (`fr.lproj/Localizable.strings`), not from `en.lproj/Localizable.fr.strings`
+- Move the file to the path in the message, or delete it
 
 **Translation quality issues**
 - Use `--ui-safe` flag for UI-constrained translations

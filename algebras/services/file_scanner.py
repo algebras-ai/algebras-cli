@@ -4,13 +4,16 @@ File scanner for localization files
 
 import os
 import glob
-from typing import List, Dict, Set, Optional
+from typing import FrozenSet, List, Dict, Set, Optional
 
 from algebras.config import Config
 
 
 class FileScanner:
     """Scanner for finding localization files in the project."""
+    
+    # Files that only the last-resort patterns found (see find_localization_files)
+    last_resort_files: FrozenSet[str] = frozenset()
     
     def __init__(self, config: Optional[Config] = None):
         """
@@ -54,8 +57,6 @@ class FileScanner:
             specific_locale_patterns = [
                 "src/locales/*.json",
                 "locales/*.json",
-                "src/locales/*/*.json",  # src/locales/{lang}/common.json
-                "locales/*/*.json",
                 "src/i18n/*.json",
                 "i18n/*.json",
                 "public/locales/*/*.json",  # Add support for public/locales/{lang}/common.json
@@ -128,16 +129,42 @@ class FileScanner:
                         all_files.add(os.path.normpath(file_path))
             
             # Remove files matching exclude patterns
-            for pattern in exclude_patterns:
-                for file_path in glob.glob(pattern, recursive=True):
-                    if os.path.isfile(file_path) and os.path.normpath(file_path) in all_files:
-                        all_files.remove(os.path.normpath(file_path))
+            excluded = {
+                os.path.normpath(file_path)
+                for pattern in exclude_patterns
+                for file_path in glob.glob(pattern, recursive=True)
+            }
+            all_files -= excluded
+            
+            # Last resort: src/locales/{lang}/common.json. Only used by projects where nothing else
+            # is found, so projects that already translate other files keep doing exactly that.
+            if not self._has_source_file(all_files):
+                extra = {
+                    os.path.normpath(file_path)
+                    for pattern in ("src/locales/*/*.json", "locales/*/*.json")
+                    for file_path in glob.glob(pattern)
+                    if os.path.isfile(file_path)
+                } - excluded - all_files
+                self.last_resort_files = frozenset(extra)
+                all_files |= extra
         
         return sorted(list(all_files))
     
-    def group_files_by_language(self) -> Dict[str, List[str]]:
+    def _has_source_file(self, files: Set[str]) -> bool:
+        """True if files (found without a `source_files` mapping) include one for the source language."""
+        source_language = self.config.get_source_language()
+        if self.group_files_by_language(sorted(files)).get(source_language):
+            return True
+        return any(
+            f.endswith((".csv", ".tsv")) and has_language_column(f, source_language, self.config) for f in files
+        )
+    
+    def group_files_by_language(self, files: Optional[List[str]] = None) -> Dict[str, List[str]]:
         """
         Group localization files by language.
+        
+        Args:
+            files: Files to group when there is no `source_files` mapping (default: search for them)
         
         Returns:
             Dictionary mapping language codes to lists of file paths
@@ -188,7 +215,8 @@ class FileScanner:
                                         result[lang].append(normalized_resolved_path)
         else:
             # Fallback to old system for backward compatibility
-            files = self.find_localization_files()
+            if files is None:
+                files = self.find_localization_files()
             assigned_files = set()
             
             # First pass: assign files with explicit language markers in folder structure
